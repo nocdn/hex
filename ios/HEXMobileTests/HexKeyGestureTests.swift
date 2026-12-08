@@ -460,9 +460,9 @@ final class TranslationPasteSwitchTests: XCTestCase {
         XCTAssertFalse(visibleLabels(in: strip).contains("Couldn't translate, pasted as spoken"))
     }
 
-    /// Paste alone takes a tap anywhere on the bar, top to bottom and up to the Hex key's cell,
-    /// which keeps its own; beside Code from Messages, Code alone, and the words, every chip and
-    /// word keeps its own touch area.
+    /// Paste alone takes a tap anywhere on the bar, top to bottom, between the search key's cell
+    /// and the Hex key's, which keep their own; beside Code from Messages, Code alone, and the
+    /// words, every chip and word keeps its own touch area.
     @MainActor
     func testPasteTakesTheWholeBar() throws {
         let view = FullKeyboardView(model: KeyboardViewModel(), target: FixtureTextTarget(text: ""))
@@ -478,8 +478,11 @@ final class TranslationPasteSwitchTests: XCTestCase {
         func chip(_ title: String) throws -> UIButton {
             try XCTUnwrap(visibleControls(in: strip).first { $0.configuration?.title == title }, title)
         }
+        let search = try XCTUnwrap(strip.subviews.first { $0.accessibilityLabel == "Search" })
+        let searchCell = search.convert(search.bounds, to: view)
+        XCTAssertEqual(searchCell.minX, 0, accuracy: 0.001)
         // Every point of the bar the keys' own reach above row 1 doesn't take.
-        let barPoints = stride(from: 0.5, to: hex.minX, by: 6).flatMap { x in
+        let barPoints = stride(from: searchCell.maxX + 0.5, to: hex.minX, by: 6).flatMap { x in
             stride(from: 0.5, to: strip.frame.maxY, by: 4).map { CGPoint(x: x, y: $0) }
         }.filter { !view.plane.point(inside: view.convert($0, to: view.plane), with: nil) }
         XCTAssertGreaterThan(barPoints.count, 200)
@@ -490,6 +493,8 @@ final class TranslationPasteSwitchTests: XCTestCase {
         XCTAssertTrue(view.hitTest(CGPoint(x: hex.minX - 0.5, y: strip.frame.midY), with: nil) === paste)
         XCTAssertTrue(view.hitTest(CGPoint(x: hex.minX + 0.5, y: strip.frame.midY), with: nil) === view.hexKey)
         XCTAssertTrue(view.hitTest(CGPoint(x: hex.midX, y: strip.frame.midY), with: nil) === view.hexKey)
+        XCTAssertTrue(view.hitTest(CGPoint(x: searchCell.maxX - 0.5, y: strip.frame.midY), with: nil) === search)
+        XCTAssertTrue(view.hitTest(CGPoint(x: searchCell.midX, y: strip.frame.midY), with: nil) === search)
         XCTAssertEqual(visibleControls(in: strip).map(\.configuration?.title), ["Paste"], "one Paste for VoiceOver, at the chip")
 
         show(.dictation)

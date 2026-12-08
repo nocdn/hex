@@ -181,7 +181,7 @@ extension FullKeyboardEngineTests {
         engine.textDidChange()
         type("teh ")
         XCTAssertEqual(target.text, "see the ok")
-        XCTAssertNotEqual(engine.suggestions.first?.kind, .revert, "not before delete, as after a typed space")
+        XCTAssertEqual(engine.suggestions.first?.kind, .revert, "Undo at once, as after a typed space")
         tap(.delete)
         XCTAssertEqual(target.text, "see the ok", "delete takes the held space")
         XCTAssertEqual(engine.suggestions.first?.kind, .revert)
@@ -189,6 +189,22 @@ extension FullKeyboardEngineTests {
         XCTAssertEqual(target.text, "see teh ok", "the strip puts back what was typed")
         tap(.space)
         XCTAssertEqual(target.text, "see teh ok", "space keeps it, with no second space")
+    }
+
+    /// The Undo pill right after an autocorrection whose space is held: what you typed comes
+    /// back and the space stays held, so the next word still gets it.
+    func testUndoRightAfterAnAutocorrectionKeepsItsHeldSpace() {
+        type("see  ok")
+        target.adjustTextPosition(byCharacterOffset: -3)
+        engine.textDidChange()
+        type("teh ")
+        XCTAssertEqual(target.text, "see the ok")
+        XCTAssertEqual(engine.suggestions.first, suggestion("teh", .revert))
+        engine.acceptSuggestion(engine.suggestions[0])
+        XCTAssertEqual(target.text, "see teh ok", "the Undo pill puts back what was typed")
+        XCTAssertFalse(engine.suggestions.contains { $0.kind == .revert }, "the undo is spent")
+        type("x")
+        XCTAssertEqual(target.text, "see teh x ok", "and the held space still goes before the next word")
     }
 
     /// X and TestFlight: "when you type the word of an emoji it suggests and replaces that word
@@ -316,31 +332,31 @@ extension FullKeyboardEngineTests {
         XCTAssertFalse(engine.takesStripTouch(at: overP), "after a pause a pick is a pick")
     }
 
-    /// Left: ✓ where the Hex key was, ✕ after it, then the Dot Scope well; Right mirrors it.
+    /// Done takes the idle Hex key's place, with cancel on the opposite edge.
     func testTheRecordingBarMirrorsWithTheHexKey() throws {
         for onLeft in [false, true] {
             let panel = HexKeyRecordingPanel(loudness: { -62 })
             defer { panel.tearDown() }
             panel.hexOnLeading = onLeft
+            panel.update(phase: .recording)
             panel.frame = CGRect(x: 0, y: 0, width: 393, height: 44)
             panel.layoutIfNeeded()
             let done = try XCTUnwrap(panel.subviews.first { $0.accessibilityLabel == "Done" })
             let cancel = try XCTUnwrap(panel.subviews.first { $0.accessibilityLabel == "Cancel dictation" })
-            let well = try XCTUnwrap(panel.subviews.first { $0.subviews.contains(panel.scope) })
+            let well = panel.scope
+            XCTAssertEqual(done.frame.midY, cancel.frame.midY)
             if onLeft {
-                XCTAssertEqual(done.frame.minX, KeyboardMetrics.portrait.side, accuracy: 0.5)
-                XCTAssertLessThan(done.frame.maxX, cancel.frame.minX)
-                XCTAssertLessThan(cancel.frame.maxX, well.frame.minX)
+                XCTAssertEqual(done.frame.midX, panel.controlInset, accuracy: 0.5)
+                XCTAssertEqual(well.frame.minX, done.frame.maxX + 8, accuracy: 0.5)
+                XCTAssertEqual(well.frame.maxX, cancel.frame.minX - 8, accuracy: 0.5)
             } else {
-                XCTAssertEqual(done.frame.maxX, 393 - KeyboardMetrics.portrait.side, accuracy: 0.5)
-                XCTAssertLessThan(cancel.frame.maxX, done.frame.minX)
-                XCTAssertLessThan(well.frame.maxX, cancel.frame.minX)
+                XCTAssertEqual(done.frame.midX, 393 - panel.controlInset, accuracy: 0.5)
+                XCTAssertEqual(well.frame.minX, cancel.frame.maxX + 8, accuracy: 0.5)
+                XCTAssertEqual(well.frame.maxX, done.frame.minX - 8, accuracy: 0.5)
             }
         }
     }
 
-    /// Suggestion slots update synchronously with static `UILabel`s and zero `CADisplayLink`
-    /// glyph-roll animations across keyboard appearances and field switches.
     func testTheStripsWordsJustShowUntilTheKeyboardIsOnScreen() throws {
         let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.windows.first }.first)
         let view = FullKeyboardView(model: KeyboardViewModel(), target: target)
@@ -349,17 +365,268 @@ extension FullKeyboardEngineTests {
         defer { view.removeFromSuperview() }
         view.layoutIfNeeded()
         let strip = view.stripView
-        func show(_ words: [String]) -> Double? {
+        XCTAssertTrue(strip.window === window)
+
+        func show(_ words: [String]) -> [Double?] {
             strip.update(suggestions: words.map { KeyboardSuggestion(displayText: $0, replacement: $0, kind: .nextWord) }, showsUndo: false, statusText: nil)
             strip.layoutIfNeeded()
-            return strip.debugMotionSample()["slot1"]
+            let sample = strip.debugMotionSample()
+            return (0..<3).map { sample["slot\($0)"] }
         }
-        XCTAssertEqual(show(["I", "the", "I'm"]), 1)
-        XCTAssertEqual(show(["I", "The", "I’m"]), 1)
+
+        XCTAssertEqual(show(["I", "the", "I'm"]), [1, 1, 1])
+        XCTAssertEqual(show(["I", "The", "I’m"]), [1, 1, 1])
         view.keyboardDidAppear()
-        XCTAssertEqual(show(["I", "They", "I’m"]), 1, "static UILabel settles immediately without display-link churn")
+        XCTAssertEqual(show(["It", "They", "I’d"]), [0, 0, 0])
+        XCTAssertEqual(show(["It", "Their", "I’d"]), [0, 0, 0])
+        let buttons = strip.subviews.compactMap { $0 as? KeyboardStripSlot }
+        XCTAssertEqual(buttons.compactMap(\.accessibilityLabel), ["It", "Their", "I’d"])
+
         view.prepareForField()
-        XCTAssertEqual(show(["I", "There", "I’m"]), 1)
+        XCTAssertEqual(show(["I", "There", "I’m"]), [1, 1, 1])
+    }
+
+    func testQueuedSuffixSuggestionsKeepTheirSourceLetters() async throws {
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.windows.first }.first)
+        let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
+        for stem in ["stagin", "runnin", "paintin", "boatin"] {
+            let field = FixtureTextTarget(text: stem)
+            field.autocapitalizationType = UITextAutocapitalizationType.none
+            let view = FullKeyboardView(
+                model: KeyboardViewModel(),
+                target: field,
+                autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults))
+            )
+            view.frame = CGRect(x: 0, y: 0, width: 393, height: 254)
+            window.addSubview(view)
+            defer { view.removeFromSuperview() }
+            view.layoutIfNeeded()
+            view.engine.letterOdds = model
+            view.engine.refreshSuggestions()
+            for _ in 0..<100 where view.engine.suggestions.count < 2 {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            view.stripView.layoutIfNeeded()
+            let center = try XCTUnwrap(view.stripView.subviews.compactMap { $0 as? KeyboardStripSlot }.first { $0.tag == 1 })
+            let label = try XCTUnwrap(center.subviews.compactMap { $0 as? SuggestionMorphLabel }.first)
+            let previous = try XCTUnwrap(label.text)
+
+            view.keyboardDidAppear()
+            field.insertText("g")
+            view.textDidChange()
+            XCTAssertEqual(label.text, previous, "\(stem): pending completions must keep the last painted word")
+            XCTAssertFalse(center.isUserInteractionEnabled)
+            XCTAssertFalse(center.isAccessibilityElement)
+            center.sendActions(for: .touchUpInside)
+            XCTAssertEqual(field.text, stem + "g", "\(stem): the old suggestion cannot change the new token")
+
+            for _ in 0..<100 where view.engine.isAwaitingSuggestions {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertFalse(view.engine.isAwaitingSuggestions, stem)
+            // System dictionary results can vary. A resolved slot is either a new, actionable
+            // candidate or empty. The retained, disabled word belongs only to the search.
+            XCTAssertEqual(center.isUserInteractionEnabled, label.text != nil, stem)
+            XCTAssertEqual(center.isAccessibilityElement, label.text != nil, stem)
+        }
+    }
+
+    func testOnlyNewSuffixLettersEnterAfterQueuedSuggestions() throws {
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.windows.first }.first)
+        for (word, suffix) in [("staging", "s"), ("painting", "s"), ("running", "’s"), ("letter", "s")] {
+            let strip = KeyboardStripView(frame: CGRect(x: 0, y: 0, width: 333, height: 44))
+            window.addSubview(strip)
+            defer { strip.removeFromSuperview() }
+            let prefix = String(word.dropLast())
+            strip.update(suggestions: [suggestion(prefix, .keepLiteral), suggestion(word)], showsUndo: false, statusText: nil)
+            strip.layoutIfNeeded()
+            strip.appearing = false
+
+            let literal = suggestion(word, .keepLiteral)
+            strip.update(suggestions: [literal], awaitingSuggestions: true, showsUndo: false, statusText: nil)
+            strip.update(suggestions: [literal, suggestion(word + suffix)], showsUndo: false, statusText: nil)
+
+            let center = try XCTUnwrap(strip.subviews.compactMap { $0 as? KeyboardStripSlot }.first { $0.tag == 1 })
+            let tiles = try XCTUnwrap(center.layer.sublayers?.last?.sublayers)
+            XCTAssertEqual(tiles.count, word.count + suffix.count, word)
+            let fadingIn = tiles.indices.filter { tiles[$0].animation(forKey: "opacity") != nil }
+            XCTAssertEqual(fadingIn, Array(word.count..<(word.count + suffix.count)), word)
+            for tile in tiles.prefix(word.count) {
+                let slide = try XCTUnwrap(tile.animation(forKey: "position") as? CABasicAnimation)
+                let start = try XCTUnwrap(slide.fromValue as? CGPoint)
+                XCTAssertEqual(start.y, tile.position.y, accuracy: 0.01, word)
+            }
+        }
+    }
+
+    /// Raycast's keyboard swaps its suggestions in place: the letters two words start with glide
+    /// across as the word re-centres, every other letter cross-fades where it stands, and
+    /// nothing rises, sinks, scales or trades places.
+    func testSuggestionLettersOnlyGlideAcrossAndTheRestCrossFadeInPlace() throws {
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.windows.first }.first)
+        for (from, to, shared) in [("there", "these", 3), ("ahhh", "ADHD", 0), ("Abby", "abd", 0), ("man", "mank", 3), ("hans", "hens", 1)] {
+            let strip = KeyboardStripView(frame: CGRect(x: 0, y: 0, width: 333, height: 44))
+            window.addSubview(strip)
+            defer { strip.removeFromSuperview() }
+            strip.update(suggestions: [suggestion("x", .keepLiteral), suggestion(from)], showsUndo: false, statusText: nil)
+            strip.layoutIfNeeded()
+            strip.appearing = false
+            strip.update(suggestions: [suggestion("x", .keepLiteral), suggestion(to)], showsUndo: false, statusText: nil)
+
+            let center = try XCTUnwrap(strip.subviews.compactMap { $0 as? KeyboardStripSlot }.first { $0.tag == 1 })
+            let tiles = try XCTUnwrap(center.layer.sublayers?.last?.sublayers, from)
+            let leaving = from.count - shared
+            XCTAssertEqual(tiles.count, leaving + to.count, "\(from) → \(to)")
+            for tile in tiles {
+                XCTAssertNil(tile.animation(forKey: "transform.scale"), "\(from) → \(to): nothing scales")
+                if let slide = tile.animation(forKey: "position") as? CABasicAnimation {
+                    let start = try XCTUnwrap(slide.fromValue as? CGPoint)
+                    let end = try XCTUnwrap(slide.toValue as? CGPoint)
+                    XCTAssertEqual(start.y, end.y, accuracy: 0.01, "\(from) → \(to): letters only move across")
+                }
+            }
+            let arriving = Array(tiles.suffix(to.count))
+            for (index, tile) in arriving.enumerated() {
+                let fades = tile.animation(forKey: "opacity") != nil
+                let glides = tile.animation(forKey: "position") != nil
+                XCTAssertEqual(fades, index >= shared, "\(from) → \(to): letter \(index) fades in unless it carries over")
+                if index >= shared { XCTAssertFalse(glides, "\(from) → \(to): a new letter appears where it stands") }
+            }
+            for tile in tiles.prefix(leaving) {
+                XCTAssertNotNil(tile.animation(forKey: "opacity"), "\(from) → \(to): the rest of the old word fades out")
+                XCTAssertNil(tile.animation(forKey: "position"), "\(from) → \(to): where it stood")
+                XCTAssertEqual(tile.opacity, 0)
+            }
+        }
+    }
+
+    /// Raycast's Undo pill: the middle slot, in the autocorrection's capsule, a small "Undo" over
+    /// what you typed, with the next words either side and no dividers beside it. Into it the
+    /// corrected word cross-fades whole: its letters never slide down into the lower line.
+    func testTheRevertIsAnUndoPillInTheMiddleSlot() throws {
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.windows.first }.first)
+        let strip = KeyboardStripView(frame: CGRect(x: 0, y: 0, width: 333, height: 44))
+        window.addSubview(strip)
+        defer { strip.removeFromSuperview() }
+        strip.update(
+            suggestions: [suggestion("msnk", .keepLiteral), suggestion("mank", .primary(autoReplace: true)), suggestion("bank")],
+            showsUndo: false, statusText: nil
+        )
+        strip.layoutIfNeeded()
+        strip.appearing = false
+        strip.update(
+            suggestions: [suggestion("msnk", .revert), suggestion("and", .nextWord), suggestion("to", .nextWord)],
+            showsUndo: false, statusText: nil
+        )
+        strip.layoutIfNeeded()
+        let slots = strip.subviews.compactMap { $0 as? KeyboardStripSlot }.sorted { $0.tag < $1.tag }
+        XCTAssertEqual(slots.map { $0.suggestion?.displayText }, ["and", "msnk", "to"])
+        let center = slots[1]
+        XCTAssertEqual(center.accessibilityLabel, "Undo autocorrection: msnk")
+        XCTAssertTrue(center.isUserInteractionEnabled)
+        let undo = try XCTUnwrap(center.subviews.compactMap { $0 as? UILabel }.first { $0.attributedText?.string.hasPrefix("Undo") == true })
+        let word = try XCTUnwrap(center.subviews.compactMap { $0 as? SuggestionMorphLabel }.first)
+        XCTAssertLessThan(undo.frame.midY, word.frame.midY, "Undo sits over the word")
+        // As much room above "Undo"'s capitals as below the word's baseline.
+        let pill = try XCTUnwrap(center.subviews.first { Swift.type(of: $0) == UIView.self })
+        let undoFont = try XCTUnwrap(undo.attributedText?.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+        let wordFont = try XCTUnwrap(word.font)
+        let line = try XCTUnwrap(undo.attributedText).boundingRect(with: CGSize(width: 999, height: 99), options: .usesLineFragmentOrigin, context: nil)
+        XCTAssertEqual(line.height, undoFont.lineHeight, accuracy: 0.01, "the arrow doesn't make the line taller")
+        let above = undo.frame.minY + undoFont.ascender - undoFont.capHeight - pill.frame.minY
+        let below = pill.frame.maxY - (word.frame.minY + wordFont.ascender)
+        XCTAssertGreaterThan(above, 6)
+        XCTAssertEqual(above, below, accuracy: 0.5)
+        // Raycast's arrow is smaller than the capitals beside it.
+        let arrow = KeyboardStripSlot.undoArrow(ink: .white)
+        XCTAssertLessThan(arrow.size.height, undoFont.capHeight)
+        let tiles = try XCTUnwrap(center.layer.sublayers?.last?.sublayers)
+        XCTAssertEqual(tiles.count, 2, "mank leaves and msnk arrives, each whole")
+        XCTAssertTrue(tiles.allSatisfy { $0.animation(forKey: "position") == nil })
+        XCTAssertEqual(strip.debugMotionSample()["divider0"] ?? 0, 0, accuracy: 0.01)
+        XCTAssertEqual(strip.debugMotionSample()["divider1"] ?? 0, 0, accuracy: 0.01)
+    }
+
+    /// The capsule behind a pressed or pending word has iOS's continuous corners, and keeps
+    /// clear of the dividers beside its cell, the search key's and the Hex key's included.
+    func testTheSuggestionPillIsSmoothAndClearOfTheDividers() throws {
+        let view = FullKeyboardView(model: KeyboardViewModel(), target: target)
+        view.frame = CGRect(x: 0, y: 0, width: 393, height: 254)
+        view.layoutIfNeeded()
+        let strip = view.stripView
+        strip.update(suggestions: [suggestion("the"), suggestion("to"), suggestion("and")], showsUndo: false, statusText: nil)
+        strip.layoutIfNeeded()
+        let lines = (strip.layer.sublayers ?? []).filter { $0.bounds.width == 1 && $0.opacity == 1 }
+            .map { strip.layer.convert($0.frame, to: view.layer) }
+        XCTAssertEqual(lines.count, 4, "between the words, and beside the search and Hex keys")
+        let slots = strip.subviews.compactMap { $0 as? KeyboardStripSlot }.sorted { $0.tag < $1.tag }
+        for slot in slots {
+            slot.isHighlighted = true
+            slot.layoutIfNeeded()
+            let pill = try XCTUnwrap(slot.subviews.first { Swift.type(of: $0) == UIView.self })
+            XCTAssertEqual(pill.alpha, 1, "pressed")
+            XCTAssertEqual(pill.layer.cornerCurve, .continuous)
+            XCTAssertEqual(pill.layer.cornerRadius, pill.bounds.height / 2 / 1.52866, accuracy: 0.01, "smoothed whole, still round-ended")
+            let frame = pill.convert(pill.bounds, to: view)
+            for line in lines where line.maxY > frame.minY {
+                XCTAssertGreaterThanOrEqual(max(line.minX - frame.maxX, frame.minX - line.maxX), 3, "slot \(slot.tag) beside \(line)")
+            }
+            slot.isHighlighted = false
+        }
+    }
+
+    /// Raycast's search key: a magnifying glass at the strip's other end from the Hex key, on
+    /// the words' line, with the slots after it. It does nothing yet beyond telling `onSearch`,
+    /// and makes way for the Full Access hint.
+    func testTheSearchKeySitsOppositeTheHexKeyOnTheWordsLine() throws {
+        for onLeft in [false, true] {
+            let view = FullKeyboardView(model: KeyboardViewModel(), target: target)
+            view.hexPlacementOverride = onLeft ? .stripLeading : .stripTrailing
+            view.frame = CGRect(x: 0, y: 0, width: 393, height: 254)
+            view.layoutIfNeeded()
+            let strip = view.stripView
+            let search = try XCTUnwrap(strip.subviews.first { $0.accessibilityLabel == "Search" } as? UIControl)
+            XCTAssertFalse(search.isHidden)
+            XCTAssertEqual(search.alpha, 1)
+            let frame = search.convert(search.bounds, to: view)
+            XCTAssertEqual(frame.width, 52, accuracy: 0.001, "narrower than the Hex key's 59 pt cell")
+            XCTAssertEqual(onLeft ? frame.maxX : frame.minX, onLeft ? 393 : 0, accuracy: 0.001)
+            let glyph = try XCTUnwrap(search.subviews.first as? UIImageView)
+            let glass = search.convert(glyph.center, to: view)
+            XCTAssertEqual(glass.x, onLeft ? 393 - 29.5 : 29.5, accuracy: 0.001)
+            XCTAssertEqual(glass.x, 393 - view.hexKey.frame.midX, accuracy: 0.001, "mirrors the Hex mark")
+            XCTAssertEqual(glass.y, view.hexKey.convert(CGPoint(x: 0, y: view.hexKey.markCenterY ?? 0), to: view).y, accuracy: 0.001, "on the Hex key's line")
+            let slots = strip.subviews.compactMap { $0 as? KeyboardStripSlot }.map { $0.convert($0.bounds, to: view) }
+            XCTAssertTrue(slots.allSatisfy { !$0.intersects(frame.insetBy(dx: 0.5, dy: 0)) }, "the words keep clear of it")
+            XCTAssertEqual(slots.map(\.width).max() ?? 0, slots.map(\.width).min() ?? 0, accuracy: 0.001)
+
+            // A divider beside it, as beside the Hex key, with words beside both: about as
+            // far past the glass as the Hex key's is past its disc.
+            strip.update(suggestions: [suggestion("the"), suggestion("to"), suggestion("and")], showsUndo: false, statusText: nil)
+            strip.layoutIfNeeded()
+            let lines = (strip.layer.sublayers ?? []).filter { $0.bounds.width == 1 && $0.opacity == 1 }.map { strip.layer.convert($0.frame, to: view.layer) }
+            let besideSearch = try XCTUnwrap(lines.first { abs($0.midX - (onLeft ? frame.minX : frame.maxX)) < 1 })
+            let besideHex = try XCTUnwrap(lines.first { abs($0.midX - (onLeft ? 59.5 : 393 - 59.5)) < 0.001 })
+            XCTAssertEqual(abs(besideSearch.midX - glass.x), 52 - 29.5 + 0.5, accuracy: 0.001)
+            XCTAssertEqual(besideSearch.minY, besideHex.minY, accuracy: 0.001)
+            XCTAssertEqual(besideSearch.height, besideHex.height, accuracy: 0.001)
+            XCTAssertEqual(strip.debugMotionSample()["divider3"] ?? 0, 1, accuracy: 0.01)
+            // And hides beside Apple's bubble, as the Hex key's does.
+            let beside = onLeft ? [suggestion("a"), suggestion("b"), suggestion("the", .primary(autoReplace: true))]
+                : [suggestion("the", .primary(autoReplace: true)), suggestion("a"), suggestion("b")]
+            strip.update(suggestions: beside, showsUndo: false, statusText: nil)
+            XCTAssertEqual(strip.debugMotionSample()["divider3"] ?? 1, 0, accuracy: 0.01)
+
+            var searched = 0
+            strip.onSearch = { searched += 1 }
+            search.sendActions(for: .touchUpInside)
+            XCTAssertEqual(searched, 1)
+
+            strip.update(suggestions: [], showsUndo: false, statusText: nil, fullAccessHint: true)
+            XCTAssertTrue(search.isHidden, "the Full Access hint takes the whole strip")
+            strip.update(suggestions: [suggestion("the")], showsUndo: false, statusText: nil)
+            XCTAssertFalse(search.isHidden)
+        }
     }
 
     /// The Hex key's menu ends with Open Hex: opening the menu opens nothing (#2707: only a tap

@@ -394,7 +394,7 @@ final class AutocorrectEngineTests: XCTestCase {
         fresh()
         typeWord("taht ")
         XCTAssertEqual(target.text, "that ")
-        XCTAssertFalse(engine.suggestions.contains { $0.kind == .revert }, "not while the space is there")
+        XCTAssertEqual(engine.suggestions.first, revert("taht"), "Undo is offered at once, after the space")
         tap(.delete)
         XCTAssertEqual(target.text, "that")
         XCTAssertEqual(engine.suggestions.first, revert("taht"))
@@ -428,6 +428,56 @@ final class AutocorrectEngineTests: XCTestCase {
         for _ in 0..<4 { tap(.delete) }
         XCTAssertEqual(target.text, "with")
         XCTAssertEqual(engine.suggestions.first, revert("wiht"), "deleting back to it brings the offer back")
+    }
+
+    /// Raycast's keyboard: right after the space that applied an autocorrection, the strip's
+    /// middle slot is an Undo pill over what you typed, between the next words. Tapping it puts
+    /// the word back and keeps the space, so the next word just follows; the next letter takes
+    /// the offer away. A mark finishing the word works as the space does, and a space after it.
+    func testUndoRightAfterAnAutocorrectionKeepsItsSpaceAsOnRaycastsKeyboard() throws {
+        func fresh() {
+            target = FixtureTextTarget()
+            target.autocapitalizationType = UITextAutocapitalizationType.none
+            engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: AutocorrectEngine(checker: SystemTextChecker(), learnedWords: LearnedWordsStore(defaults: defaults)))
+            engine.width = 393
+            engine.clock = { [unowned self] in self.now }
+            engine.configureForField()
+        }
+        let revert = { (typed: String) in KeyboardSuggestion(displayText: typed, replacement: typed, kind: .revert) }
+        fresh()
+        typeWord("taht ")
+        XCTAssertEqual(target.text, "that ")
+        let undo = try XCTUnwrap(engine.suggestions.first)
+        XCTAssertEqual(undo, revert("taht"))
+        XCTAssertLessThanOrEqual(engine.suggestions.count, 3)
+        XCTAssertEqual(KeyboardStripView.slots(for: engine.suggestions).first, 1, "the Undo pill takes the middle slot")
+        engine.acceptSuggestion(undo)
+        XCTAssertEqual(target.text, "taht ", "what you typed comes back, with its space")
+        XCTAssertFalse(engine.suggestions.contains { $0.kind == .revert }, "the undo is spent")
+        typeWord("is ")
+        XCTAssertEqual(target.text, "taht is ", "the next word follows, with no second space")
+        typeWord("taht ")
+        XCTAssertEqual(target.text, "taht is taht ", "the word you kept stays kept")
+
+        // Each undo keeps its word for good ("taht" above), so each case below types its own.
+        fresh()
+        typeWord("recieve ")
+        XCTAssertEqual(engine.suggestions.first, revert("recieve"))
+        typeWord("i")
+        XCTAssertEqual(target.text, "receive i")
+        XCTAssertFalse(engine.suggestions.contains { $0.kind == .revert }, "the next word takes the offer away")
+
+        fresh()
+        typeWord("adn")
+        tap(.layerSwitch(.numbers))
+        tap(.character(","))
+        XCTAssertEqual(target.text, "and,")
+        XCTAssertEqual(engine.suggestions.first, revert("adn"), "after a mark, as after a space")
+        tap(.space)
+        XCTAssertEqual(target.text, "and, ")
+        XCTAssertEqual(engine.suggestions.first, revert("adn"), "and after the space after it")
+        engine.acceptSuggestion(engine.suggestions[0])
+        XCTAssertEqual(target.text, "adn, ", "the mark and space stay")
     }
 
     func testDeleteWhatHexLearnedForgetsLearnedWords() {

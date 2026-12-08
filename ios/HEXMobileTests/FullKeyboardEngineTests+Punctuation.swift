@@ -37,6 +37,31 @@ extension FullKeyboardEngineTests {
         XCTAssertEqual(field.text, "one two, three.", "a tap after it deletes one character")
     }
 
+    /// Settings › Keyboard › Delete repeat: a held Delete deletes once as it goes down, then
+    /// starts repeating at the chosen delay, not a tick later.
+    func testHeldDeleteRepeatsAfterTheChosenDelay() throws {
+        let settings = FullKeyboardSettings()
+        let chosen = settings.deleteRepeatDelay
+        defer { settings.deleteRepeatDelay = chosen }
+        for delay in [DeleteRepeatDelay.standard, .short, .shorter] {
+            settings.deleteRepeatDelay = delay
+            let (field, keys) = swipeEngine("abcdefghijklmnopqrstuvwxyz")
+            let plane = KeyboardKeyPlaneView(engine: keys)
+            let start = Date()
+            plane.began(id: 1, sample: deleteSample(keys))
+            XCTAssertEqual(field.text, "abcdefghijklmnopqrstuvwxy", "\(delay)")
+            var repeatedAt: TimeInterval?
+            while repeatedAt == nil, Date().timeIntervalSince(start) < 1 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.004))
+                if field.text.count < 25 { repeatedAt = Date().timeIntervalSince(start) }
+            }
+            plane.ended(id: 1, sample: deleteSample(keys))
+            let at = try XCTUnwrap(repeatedAt, "\(delay)")
+            XCTAssertEqual(at, delay.seconds, accuracy: 0.03, "\(delay)")
+            XCTAssertEqual(field.text, "abcdefghijklmnopqrstuvwx", "one more at the delay: \(delay)")
+        }
+    }
+
     func testDeleteSwipeStopsAtTheStartAndRestoresOnlyItsWords() {
         let (field, keys) = swipeEngine("hi there")
         let plane = KeyboardKeyPlaneView(engine: keys)

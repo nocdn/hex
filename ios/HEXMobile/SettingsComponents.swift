@@ -470,6 +470,7 @@ enum SettingsSnapshotFixture {
         keyboard.suggestSwearWords = on
         keyboard.keyPopups = true
         keyboard.animateSuggestions = true
+        keyboard.deleteRepeatDelay = .standard
         keyboard.haptics = true
         keyboard.emojiKey = true
         keyboard.emojiSuggestions = true

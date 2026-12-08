@@ -129,6 +129,32 @@ extension FullKeyboardView {
         }
     }
 
+    // MARK: - Held emoji key
+
+    /// What the held emoji key offers: the emoji you used last, each in the skin tone you last
+    /// picked for it, topped up to sixteen with the panel's common ones (`EmojiSuggester.defaults`,
+    /// then the first smileys) as its Frequently used is. Nothing while you search emoji, where
+    /// the key ends the search.
+    func recentEmojiForHold() -> [String] {
+        guard !routedTarget.isSearching, emojiPanel == nil, let library = loadEmojiLibrary() else { return [] }
+        let usage = currentEmojiUsage
+        let count = AccentMenu.recentEmojiCount
+        var entries: [Int] = []
+        let recent = usage.recent(limit: count).compactMap { library.entryByEmoji[$0] }
+        let common = EmojiSuggester.defaults.compactMap { library.entryByEmoji[$0] }
+            + library.entries.indices.lazy.filter { library.entries[$0].category == .smileysPeople }.prefix(count)
+        for entry in recent + common where entries.count < count && !entries.contains(entry) {
+            entries.append(entry)
+        }
+        return entries.map { emojiText($0, library: library, usage: usage) }
+    }
+
+    /// An emoji picked from the held emoji key: typed and counted as one from the panel.
+    func pickRecentEmoji(_ emoji: String) {
+        engine.insertEmoji(emoji, source: "emoji_hold")
+        recordEmojiUse(emoji)
+    }
+
     /// An emoji picked from the strip: counted like one from the panel.
     func recordEmojiUse(_ emoji: String) {
         guard let library = emojiLibrary, let entry = library.entryByEmoji[emoji] else { return }
@@ -357,6 +383,8 @@ extension FullKeyboardView {
     /// a clipboard chip has the strip, and the next words go too); else the typed word's.
     func withStripEmoji(_ suggestions: [KeyboardSuggestion], quiet: Bool) -> [KeyboardSuggestion] {
         if let shortcodes = emojiShortcodeSuggestions() { return shortcodes }
+        // The completed list places emoji beside the actual word candidates.
+        if engine.isAwaitingSuggestions { return suggestions }
         guard suggestions.isEmpty || suggestions.first?.kind == .nextWord else {
             return withTypedWordEmoji(suggestions) ?? suggestions
         }

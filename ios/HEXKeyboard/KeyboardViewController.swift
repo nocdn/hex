@@ -1,3 +1,4 @@
+import Combine
 import os
 import SwiftUI
 import UIKit
@@ -95,6 +96,13 @@ final class KeyboardViewController: UIInputViewController {
     }
     /// The dictation bar's selection ticks, as the full keyboard's.
     private lazy var barSelectionHaptics = UISelectionFeedbackGenerator()
+    /// Quick taps while the microphone starts, and a success once the words go in.
+    private lazy var dictationHaptics: DictationHaptics = {
+        let haptics = DictationHaptics()
+        haptics.allowsHaptics = { [weak self] in self?.allowsKeyHaptics ?? false }
+        return haptics
+    }()
+    private var phaseSubscription: AnyCancellable?
     /// The Hex key's last touch-down (wall clock), where a start's probe timeline begins.
     private var hexKeyPressedAt: TimeInterval?
     private var warmStartTimeline: WarmStartTimeline?
@@ -144,6 +152,12 @@ final class KeyboardViewController: UIInputViewController {
         TypingLogSettings().turnOffOnce()
         KeyboardLocalDictation.allowHapticsWhileRecording()
         _ = Self.hostLeaveObserver
+        phaseSubscription = viewModel.$stagePhase
+            .removeDuplicates()
+            .sink { [weak self] phase in
+                guard let self, self.isShown else { return }
+                self.dictationHaptics.update(phase: phase)
+            }
         configureView()
         lastSettingsSyncAt = 0
         syncFromBridge(animated: false)
@@ -165,6 +179,7 @@ final class KeyboardViewController: UIInputViewController {
         updateBackdrop()
         beginTypingLogSession(trigger: "appear")
         syncFromBridge(animated: false)
+        dictationHaptics.update(phase: viewModel.stagePhase)
         schedulePoll(force: true)
     }
 
@@ -268,6 +283,7 @@ final class KeyboardViewController: UIInputViewController {
         fullKeyboard?.tearDownKeyHaptics()
         barCoreHaptics?.tearDown()
         barCoreHaptics = nil
+        dictationHaptics.stop()
         closeBarEmojiPanel()
         // A dictation under way finishes without the keyboard, and the next one delivers it.
         liveTyping.keyboardWillHide()
@@ -679,6 +695,9 @@ final class KeyboardViewController: UIInputViewController {
         }
         localDictation.currentDocument = { [weak self] in self?.currentDocument }
         localDictation.liveText = viewModel.liveText
+        viewModel.liveSpectrumProvider = { [weak self] time in
+            self?.localDictation.spectrumLevels(at: time)
+        }
         localDictation.onPhaseChange = { [weak self] in
             guard let self, self.isShown, !self.isSyncingFromBridge else { return }
             self.syncFromBridge(animated: true)
@@ -1115,7 +1134,10 @@ final class KeyboardViewController: UIInputViewController {
     private func pasteOfferedDictation() {
         guard let offer = offeredDictation else { return }
         if offer.held { bridge.heldDictation = nil }
-        insertDictation(offer.text, resultID: offer.id, heard: offer.heard, stages: nil, source: offer.held ? "keyboard" : "app")
+        insertDictation(
+            offer.text, resultID: offer.id, heard: offer.heard, stages: nil,
+            source: offer.held ? "keyboard" : "app", byHand: true
+        )
         offeredDictation = nil
         viewModel.offeredDictation = nil
     }
@@ -1126,7 +1148,8 @@ final class KeyboardViewController: UIInputViewController {
         heard: String?,
         stages: DictationStages?,
         translationFailure: TranslationFailure? = nil,
-        source: String
+        source: String,
+        byHand: Bool = false
     ) {
         // A two-thumb Dictate's words replace the range it picked, if the field still shows
         // it; either way, the context below is read after that, so spacing sees the result.
@@ -1166,6 +1189,9 @@ final class KeyboardViewController: UIInputViewController {
         bridge.lastInsertedResultID = resultID
         if !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             bridge.recordSuccessfulDictation()
+            // The dictation landed by itself: the success haptic. Paste dictation is a tap of
+            // the person's own and keeps the strip's.
+            if !byHand { dictationHaptics.dictationInserted() }
         }
         showTranslationNote(translationFailure)
     }

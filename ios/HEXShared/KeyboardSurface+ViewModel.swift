@@ -325,9 +325,12 @@ final class KeyboardViewModel: ObservableObject {
     private var stoppedNoteWork: Task<Void, Never>?
     static let stoppedNoteDuration: Duration = .seconds(8)
 
-    // Non-published live telemetry read directly by `DotScopeHostView` / button tap handlers
+    // Non-published live telemetry read directly by `DotScopeHostView` / waveform / tap handlers
     // so 25–30 Hz polling never invalidates SwiftUI views mid-spring.
     var liveLoudnessDB: Float = -62.0
+    /// Live log-spaced voice spectrum (32 bands, 0...1) from in-keyboard PCM capture,
+    /// or nil when recording runs through a scalar-only source (such as a warm session).
+    var liveSpectrumProvider: ((CFTimeInterval) -> [Double]?)?
     var currentTimestamp: TimeInterval = Date().timeIntervalSince1970
     private(set) var currentSnapshot: KeyboardSnapshot = .offline
     var coldStartURL: URL = KeyboardLaunchRequest.startSession(requestedAt: nil).url

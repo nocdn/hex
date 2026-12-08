@@ -222,6 +222,9 @@ nonisolated struct AccentMenu: Equatable, Sendable {
     var selectedIndex: Int
     /// Laid out by `buildFixed`, and drawn the skin-tone picker's way.
     var fixedCells = false
+    /// The held emoji key's recent emoji (`buildRecentEmoji`): drawn larger, and a pick types
+    /// the emoji rather than a character.
+    var picksEmoji = false
 
     var selectedOption: String { options[selectedIndex] }
 
@@ -304,6 +307,68 @@ nonisolated struct AccentMenu: Equatable, Sendable {
         let bottom = opensLeft ? Array(ordered.suffix(near)) : Array(ordered.prefix(near))
         let top = opensLeft ? Array(ordered.prefix(options.count - near)) : Array(ordered.suffix(options.count - near))
         return AccentArrangement(rows: [top, bottom], baseRow: 1, baseColumn: opensLeft ? bottom.count - 1 : 0)
+    }
+
+    /// Held, the emoji key shows your recent emoji in the accents' callout, up to two rows of
+    /// `recentEmojiColumns`.
+    static let recentEmojiColumns = 8
+    static let recentEmojiCount = 16
+
+    /// The held emoji key's callout, `emoji` the one you used last first: that one over the key,
+    /// the rest of its row running toward the keyboard's middle, the next row above it the same
+    /// way, as the iPad's two-row accents keep the key's own row nearest the key. Its cells are
+    /// `cellWidth` (a letter's accent cell: the emoji key is wider, and eight of its width would
+    /// push the callout off the key), narrower if they can't fit; it opens with the last one
+    /// used selected, and like the accents' it slides in from a side it would cross.
+    static func buildRecentEmoji(
+        for keyFrame: CGRect,
+        emoji: [String],
+        in layoutWidth: CGFloat,
+        horizontalInset: CGFloat = 0,
+        cellWidth: CGFloat
+    ) -> AccentMenu? {
+        let shown = Array(emoji.prefix(recentEmojiCount))
+        guard !shown.isEmpty else { return nil }
+        let near = Array(shown.prefix(recentEmojiColumns))
+        let far = Array(shown.dropFirst(recentEmojiColumns))
+        let rows = far.isEmpty ? [near] : [far, near]
+        let opensLeft = keyFrame.midX > layoutWidth * 0.52
+        let minX = horizontalInset + min(sideInset, max(1, keyFrame.minX - horizontalInset))
+        let maxX = max(minX + 60, layoutWidth - horizontalInset - min(sideInset, max(1, layoutWidth - horizontalInset - keyFrame.maxX)))
+        let columns = CGFloat(near.count)
+        let cellW = min(cellWidth, (maxX - minX - 2 * padding) / columns)
+        let bubbleW = columns * cellW + 2 * padding
+        let bubbleH = CGFloat(rows.count) * cellHeight + 2 * verticalPadding
+        let firstColumn = opensLeft ? columns - 1 : 0
+        var bubbleX = keyFrame.midX - (padding + (firstColumn + 0.5) * cellW)
+        bubbleX = max(minX, min(maxX - bubbleW, bubbleX))
+        let bubbleY = max(0, keyFrame.minY - verticalGap - bubbleH)
+
+        // Kept row by row, left to right, as `index(for:)` reads them.
+        var placed: [(option: String, frame: CGRect, recency: Int)] = []
+        for (r, row) in rows.enumerated() {
+            let recencyStart = rows.count == 2 && r == 0 ? near.count : 0
+            for (i, option) in row.enumerated() {
+                let column = opensLeft ? columns - 1 - CGFloat(i) : CGFloat(i)
+                let frame = CGRect(
+                    x: bubbleX + padding + column * cellW,
+                    y: bubbleY + verticalPadding + CGFloat(r) * cellHeight,
+                    width: cellW,
+                    height: cellHeight
+                )
+                placed.append((option, frame, recencyStart + i))
+            }
+        }
+        placed.sort { $0.frame.minY != $1.frame.minY ? $0.frame.minY < $1.frame.minY : $0.frame.minX < $1.frame.minX }
+        var menu = AccentMenu(
+            keyFrame: keyFrame,
+            bubbleFrame: CGRect(x: bubbleX, y: bubbleY, width: bubbleW, height: bubbleH),
+            options: placed.map(\.option),
+            cellFrames: placed.map(\.frame),
+            selectedIndex: placed.firstIndex { $0.recency == 0 } ?? 0
+        )
+        menu.picksEmoji = true
+        return menu
     }
 
     /// The emoji panel's skin-tone picker, cells of its own width: its layout as it was.
@@ -405,6 +470,8 @@ final class AccentCalloutView: UIView {
 
     /// Apple's options are 21.5 pt, selected or not.
     static let font = UIFont.systemFont(ofSize: 21.5, weight: .regular)
+    /// The held emoji key's recent emoji, a size up so each reads at a glance.
+    static let emojiFont = UIFont.systemFont(ofSize: 27, weight: .regular)
 
     override func draw(_ rect: CGRect) {
         guard let menu, let context = UIGraphicsGetCurrentContext() else { return }
@@ -449,7 +516,10 @@ final class AccentCalloutView: UIView {
                 context.fillPath()
                 context.restoreGState()
             }
-            let attributes: [NSAttributedString.Key: Any] = [.font: Self.font, .foregroundColor: palette.keyText]
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: menu.picksEmoji ? Self.emojiFont : Self.font,
+                .foregroundColor: palette.keyText,
+            ]
             let size = (option as NSString).size(withAttributes: attributes)
             (option as NSString).draw(
                 at: CGPoint(x: cell.midX - size.width / 2, y: cell.midY - size.height / 2),

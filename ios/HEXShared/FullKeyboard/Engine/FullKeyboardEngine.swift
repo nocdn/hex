@@ -95,6 +95,7 @@ final class FullKeyboardEngine {
     /// types the key's own); then the cell under the finger is the one.
     private var accentOpenCell: Int?
     private(set) var suggestions: [KeyboardSuggestion] = []
+    private(set) var isAwaitingSuggestions = false
 
     let suggestionWorker: SuggestionWorker
     private let continuationWorker: SuggestionWorker
@@ -245,6 +246,11 @@ final class FullKeyboardEngine {
     var onReturn: (() -> Void)?
     /// Called when the emoji key is let go.
     var onEmojiKey: (() -> Void)?
+    /// What the held emoji key offers, the one used last first (`AccentMenu.buildRecentEmoji`);
+    /// empty holds nothing, and the key's lift opens the panel as a tap does.
+    var recentEmojiForHold: (() -> [String])?
+    /// An emoji picked from the held emoji key's callout.
+    var onRecentEmojiPick: ((String) -> Void)?
     /// The iPad's hide-keyboard key was let go on.
     var onDismissKey: (() -> Void)?
     /// Called when a swipe along the space bar switches language: 1 for the next (a swipe
@@ -430,15 +436,22 @@ final class FullKeyboardEngine {
         let prefix = model?.encode(token.lowercased())
         let layoutRevision = layoutRevision
         // A tap on a strip cell from the previous word must never replace this new buffer.
-        publishSuggestions(displayed(offeringRevert([KeyboardSuggestion(displayText: "“\(token)”", replacement: token, kind: .keepLiteral)])))
+        publishSuggestions(
+            displayed(offeringRevert([KeyboardSuggestion(displayText: "“\(token)”", replacement: token, kind: .keepLiteral)])),
+            awaitingSearch: true
+        )
         suggestionWorker.submit({
             let started = DispatchTime.now().uptimeNanoseconds
             let results = (mine.run(), theirs?.run())
             let mass = prefix.flatMap { model?.continuations(after: $0) }
             return (results, mass, Int((DispatchTime.now().uptimeNanoseconds - started) / 1_000))
         }, completion: { [weak self] result in
-            guard let self, self.stripBefore == before, self.layoutRevision == layoutRevision,
-                  self.letterOdds === model, self.autocorrect.workingPartner === partner else { return }
+            guard let self else { return }
+            guard self.stripBefore == before, self.layoutRevision == layoutRevision,
+                  self.letterOdds === model, self.autocorrect.workingPartner === partner else {
+                self.publishSuggestions(self.suggestions)
+                return
+            }
             self.stripDecodeUs = result.2
             if let prefix { self.continuationCache = (prefix, result.1) }
             self.autocorrect.preparedSuggestions = result.0.0
@@ -458,10 +471,12 @@ final class FullKeyboardEngine {
         ))))
     }
 
-    private func publishSuggestions(_ next: [KeyboardSuggestion]) {
-        guard next != suggestions else { return }
+    private func publishSuggestions(_ next: [KeyboardSuggestion], awaitingSearch: Bool = false) {
+        let changed = next != suggestions
+        guard changed || awaitingSearch != isAwaitingSuggestions else { return }
         suggestions = next
-        typingLog?.suggestionsChanged(next)
+        isAwaitingSuggestions = awaitingSearch
+        if changed { typingLog?.suggestionsChanged(next) }
         onChange?()
     }
 
@@ -662,6 +677,9 @@ final class FullKeyboardEngine {
 
     @discardableResult
     func openAccentMenuIfEligible(forTouch id: Int) -> Bool {
+        if activeAccentMenu == nil, let touch = touches[id], touch.key.kind == .emoji {
+            return openRecentEmojiMenu(forTouch: id, touch: touch)
+        }
         guard activeAccentMenu == nil,
               let touch = touches[id],
               !touch.committed,
@@ -701,6 +719,30 @@ final class FullKeyboardEngine {
             TypingLogField("key", .string(TypingLogger.keyID(touch.key.kind))),
             TypingLogField("options", .strings(activeAccentMenu?.options ?? [])),
         ])
+        onChange?()
+        return true
+    }
+
+    /// Held, the emoji key opens your recent emoji in the accents' callout: slide to one and
+    /// let go to type it, or let go in place for the one you used last.
+    private func openRecentEmojiMenu(forTouch id: Int, touch: ActiveTouch) -> Bool {
+        guard !touch.committed else { return false }
+        let dx = touch.point.x - touch.startPoint.x
+        let dy = touch.point.y - touch.startPoint.y
+        guard (dx * dx + dy * dy).squareRoot() <= Self.accentSlop,
+              let recent = recentEmojiForHold?(),
+              let menu = AccentMenu.buildRecentEmoji(
+                  for: touch.key.frame,
+                  emoji: recent,
+                  in: layout.width,
+                  horizontalInset: layout.horizontalInset,
+                  cellWidth: layout.letterWidth + AccentMenu.cellGrowth
+              ) else { return false }
+        activeAccentMenu = menu
+        activeAccentTouchID = id
+        accentOpenCell = menu.index(for: touch.point)
+        // Logged without the emoji, as the emoji panel's picks are.
+        typingLog?.ui("emoji_hold_open", [TypingLogField("id", .int(id)), TypingLogField("count", .int(menu.options.count))])
         onChange?()
         return true
     }
@@ -864,7 +906,10 @@ final class FullKeyboardEngine {
                 onChange?()
                 return
             }
-            if !touch.committed {
+            if menu.picksEmoji {
+                typingLog?.ui("emoji_hold_pick", [TypingLogField("id", .int(id)), TypingLogField("index", .int(index))])
+                onRecentEmojiPick?(chosen)
+            } else if !touch.committed {
                 typingLog?.ui("accent_pick", [
                     TypingLogField("id", .int(id)),
                     TypingLogField("index", .int(index)),
@@ -981,8 +1026,10 @@ final class FullKeyboardEngine {
 
     // MARK: - Delete
 
-    /// The delete key repeats after 360 ms, accelerates at 850 ms, and removes whole words after 1.4 s.
-    static let repeatDelay: TimeInterval = 0.36
+    /// The delete key repeats after 360 ms (sooner per Settings › Keyboard › Delete repeat,
+    /// `DeleteRepeatDelay`), accelerates at 850 ms, and removes whole words after 1.4 s, each
+    /// counted from the press.
+    static let repeatDelay: TimeInterval = DeleteRepeatDelay.standard.seconds
     static let repeatInterval: TimeInterval = 0.075
     static let fastRepeatAfter: TimeInterval = 0.85
     static let wordDeleteAfter: TimeInterval = 1.4

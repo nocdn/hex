@@ -680,11 +680,11 @@ final class EmojiPanelView: UIView, UICollectionViewDataSource, UICollectionView
         onDelete?()
         deleteTimer?.invalidate()
         deleteStartedAt = CACurrentMediaTime()
-        let timer = Timer(timeInterval: FullKeyboardEngine.repeatInterval, repeats: true) { [weak self] _ in
+        let delay = DeleteRepeatDelay.chosen.seconds
+        let timer = Timer(fire: Date(timeIntervalSinceNow: delay), interval: FullKeyboardEngine.repeatInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                let held = CACurrentMediaTime() - self.deleteStartedAt
-                guard held >= FullKeyboardEngine.repeatDelay else { return }
+                let held = max(delay, CACurrentMediaTime() - self.deleteStartedAt)
                 self.onDeleteRepeat?(held)
                 self.onKeyDown?()
             }

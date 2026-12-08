@@ -44,6 +44,25 @@ private extension KeyHapticStrength {
     }
 }
 
+/// Settings › Keyboard › Delete repeat.
+private extension DeleteRepeatDelay {
+    var label: String {
+        switch self {
+        case .standard: String(localized: "Standard")
+        case .short: String(localized: "Short")
+        case .shorter: String(localized: "Shorter")
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .standard: String(localized: "Repeats after holding Delete 0.36 s")
+        case .short: String(localized: "Repeats after holding Delete 0.25 s")
+        case .shorter: String(localized: "Repeats after holding Delete 0.18 s")
+        }
+    }
+}
+
 private enum HexKeySide: CaseIterable {
     case left
     case right
@@ -267,6 +286,24 @@ struct KeyboardSettingsPage: View {
                         title: String(localized: "Suggest swear words"),
                         isOn: binding(\.suggestSwearWords)
                     )
+
+                    SettingsDivider()
+
+                    let deleteRepeat = { _ = revision; return settings.deleteRepeatDelay }()
+                    SettingsAdaptiveRow(title: String(localized: "Delete repeat"), detail: deleteRepeat.detail) {
+                        SettingsSegments(
+                            items: DeleteRepeatDelay.allCases,
+                            selected: deleteRepeat,
+                            label: \.label,
+                            onSelect: { choice in
+                                FullKeyboardSettings().deleteRepeatDelay = choice
+                                revision += 1
+                            }
+                        )
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 50)
 
                     SettingsDivider()
 

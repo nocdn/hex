@@ -179,6 +179,13 @@ final class KeyboardLocalDictation {
             default: false
             }
         }
+
+        var isStreamingAudio: Bool {
+            switch self {
+            case .armed(.capturing(let state)), .active(let state): state.resources.isStreaming
+            default: false
+            }
+        }
     }
 
     private static var activeAudioHolders: Set<Int> = []
@@ -187,6 +194,13 @@ final class KeyboardLocalDictation {
 
     private var session: Session = .idle
     private var phase: KeyboardLocalCapturePhase { session.phase }
+    private let audioSpectrum = DictationAudioSpectrum()
+
+    /// Live 32-band voice spectrum from the active capture stream, or nil when idle.
+    func spectrumLevels(at time: CFTimeInterval) -> [Double]? {
+        guard session.isStreamingAudio else { return nil }
+        return audioSpectrum.levels(at: time)
+    }
 
     private func setSession(_ next: Session) {
         let oldPhase = session.phase
@@ -195,6 +209,7 @@ final class KeyboardLocalDictation {
             Self.activeAudioHolders.insert(ownerID)
         } else {
             Self.activeAudioHolders.remove(ownerID)
+            audioSpectrum.clear()
         }
         let newPhase = next.phase
         if case .idle = newPhase {
@@ -738,10 +753,13 @@ final class KeyboardLocalDictation {
             if let openError {
                 capture?.stop()
                 fail(UserFacingError.Context.microphone.fallback, detail: "Could not create audio file: \(Self.describe(openError))")
+            } else {
+                audioSpectrum.configure(sampleRate: sampleRate)
             }
         case .samples(let data, let peak):
             guard !data.isEmpty else { return }
             let now = Date().timeIntervalSince1970
+            let sampleTime = CACurrentMediaTime()
             var stopAfterFirstChunk = false
             _ = mutateCapturing(jobID: jobID) { state in
                 state.watch.heardAudio(at: now)
@@ -750,10 +768,12 @@ final class KeyboardLocalDictation {
                 case .awaitingFirstAudio(var sink, let timeline):
                     log.write("\(timeline.firstBuffer(at: now)) \(KeyboardProbeLog.memory())")
                     sink.append(data)
+                    audioSpectrum.appendPCM16(data, at: sampleTime)
                     state.resources = .streaming(sink: sink, audioStartedAt: now)
                     stopAfterFirstChunk = state.stopRequested
                 case .streaming(var sink, let audioStartedAt):
                     sink.append(data)
+                    audioSpectrum.appendPCM16(data, at: sampleTime)
                     state.resources = .streaming(sink: sink, audioStartedAt: audioStartedAt)
                 case .awaitingAudioSession, .awaitingPage:
                     break

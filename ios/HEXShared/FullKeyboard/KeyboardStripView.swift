@@ -73,11 +73,24 @@ final class KeyboardStripView: UIView {
     var onOpenNotice: (() -> Void)?
     /// The notice's ✕ was tapped (a `dismissible` notice).
     var onDismissNotice: (() -> Void)?
+    /// The search key was tapped. Nothing listens yet.
+    var onSearch: (() -> Void)?
+    /// Raycast's search key's cell, in this view's coordinates (`KeyboardLayout.stripSearchFrame`):
+    /// at the strip's other end from the Hex key, or nil where there is none.
+    var searchFrame: CGRect? {
+        didSet {
+            guard searchFrame != oldValue else { return }
+            show(searchKey, showsSearch)
+            setNeedsLayout()
+        }
+    }
 
     private let statusLabel = UILabel()
     private let undoChip = UIButton(type: .custom)
-    private let slotButtons: [SlotButton] = [SlotButton(), SlotButton(), SlotButton()]
+    private let slotButtons: [KeyboardStripSlot] = [KeyboardStripSlot(), KeyboardStripSlot(), KeyboardStripSlot()]
+    private let searchKey = StripSearchKey()
     private var currentSuggestions: [KeyboardSuggestion] = []
+    private var awaitingSuggestions = false
     private var showsUndo = false
     private var statusText: String?
     private var clipboard: KeyboardClipboardOffer?
@@ -115,8 +128,8 @@ final class KeyboardStripView: UIView {
     /// (`KeyboardClipboardTracker`).
     private let pasteControl = StripChip()
     private let nextKeyboardChip = UIButton(type: .custom)
-    /// Between slots 0 and 1, slots 1 and 2, and beside the Hex key.
-    private let dividers: [CALayer] = [CALayer(), CALayer(), CALayer()]
+    /// Between slots 0 and 1, slots 1 and 2, beside the Hex key, and beside the search key.
+    private let dividers: [CALayer] = [CALayer(), CALayer(), CALayer(), CALayer()]
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -189,6 +202,10 @@ final class KeyboardStripView: UIView {
             button.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(handleSlotHold(_:))))
             addSubview(button)
         }
+        searchKey.isHidden = true
+        searchKey.alpha = 0
+        searchKey.addTarget(self, action: #selector(handleSearch), for: .touchUpInside)
+        addSubview(searchKey)
         applyPalette()
     }
 
@@ -200,20 +217,30 @@ final class KeyboardStripView: UIView {
     /// While the recording bar covers the strip (and as it hands the strip back), changes just
     /// show: the edge running across the bar is the motion, and words rolling behind it would
     /// read as the old state coming back first.
-    var holdsStill = false
+    var holdsStill = false { didSet { if holdsStill { finishTextTransitions() } } }
 
     /// Until the keyboard is on screen (`FullKeyboardView.keyboardDidAppear`), changes just show
     /// too. iOS hands the field's traits over as it brings the keyboard in, after its first words
     /// were chosen without them: rolled, "the" turned into "The" and "I'm" into "I’m" in front of
     /// the person on every switch to Hex (iPhone and iPad, iOS 26 and 27).
-    var appearing = true
+    var appearing = true { didSet { if appearing { finishTextTransitions() } } }
 
-    private var animates: Bool { window != nil && !holdsStill && !appearing }
+    override var isHidden: Bool {
+        didSet { if isHidden { finishTextTransitions() } }
+    }
+
+    private var animates: Bool { !isHidden && window != nil && !holdsStill && !appearing }
+
+    private func finishTextTransitions() {
+        slotButtons.forEach { $0.finishTextTransition() }
+        setNeedsLayout()
+    }
 
     /// `fullAccessHint`, while true, replaces everything else in the strip with what
     /// dictation needs (`FullAccessHintView`); `notice` does the same after it.
     func update(
         suggestions: [KeyboardSuggestion],
+        awaitingSuggestions: Bool = false,
         showsUndo: Bool,
         statusText: String?,
         clipboard: KeyboardClipboardOffer? = nil,
@@ -223,8 +250,10 @@ final class KeyboardStripView: UIView {
         let changed = suggestions != currentSuggestions || showsUndo != self.showsUndo
             || statusText != self.statusText || clipboard != self.clipboard
             || fullAccessHint != showsFullAccessHint || notice != self.notice
+            || awaitingSuggestions != self.awaitingSuggestions
         guard changed else { return }
         currentSuggestions = suggestions
+        self.awaitingSuggestions = awaitingSuggestions
         self.showsUndo = showsUndo
         self.statusText = statusText
         self.clipboard = clipboard
@@ -247,6 +276,7 @@ final class KeyboardStripView: UIView {
         }
         show(pasteControl, showsPasteChip)
         show(nextKeyboardChip, showsNextKeyboardChip)
+        show(searchKey, showsSearch)
         var next = nextKeyboardChip.configuration
         let logins = if case .passwords? = clipboard { true } else { false }
         let nextTitle = logins ? String(localized: "Passwords") : String(localized: "Code from Messages")
@@ -277,9 +307,14 @@ final class KeyboardStripView: UIView {
         } else {
             show(statusLabel, false)
             let slots = Self.slots(for: suggestions)
+            let retainPending = awaitingSuggestions && animated && suggestions.first?.kind == .keepLiteral
             for (idx, button) in slotButtons.enumerated() {
                 let item = slots.firstIndex(of: idx).map { suggestions[$0] }
-                button.configure(with: item, palette: palette, animated: animated)
+                if item == nil, retainPending {
+                    button.retainPendingSuggestion()
+                } else {
+                    button.configure(with: item, palette: palette, animated: animated)
+                }
             }
         }
         setNeedsLayout()
@@ -322,9 +357,11 @@ final class KeyboardStripView: UIView {
     private static let chipScale: CGFloat = 0.96
 
     /// Which slot shows each suggestion: in order, except a lone emoji, swiped word or reading
-    /// of one, which takes the centre. A revert keeps the left slot.
+    /// of one, which takes the centre. A revert (always first) takes the centre too, as
+    /// Raycast's Undo pill does, with the words after it to its left and right.
     static func slots(for suggestions: [KeyboardSuggestion]) -> [Int] {
-        if suggestions.count == 1, ![.keepLiteral, .secondary, .revert].contains(suggestions[0].kind) { return [1] }
+        if suggestions.first?.kind == .revert { return Array([1, 0, 2].prefix(suggestions.count)) }
+        if suggestions.count == 1, ![.keepLiteral, .secondary].contains(suggestions[0].kind) { return [1] }
         return Array(suggestions.indices.prefix(3))
     }
 
@@ -346,6 +383,27 @@ final class KeyboardStripView: UIView {
 
     private var showsNextKeyboardChip: Bool {
         showsClipboard && clipboard?.leadsToAppleKeyboard == true
+    }
+
+    /// The search key stays beside the words and the clipboard chips, and makes way for what
+    /// fills the strip: the Full Access hint, a notice, and Code from Messages with Paste,
+    /// which need its room.
+    private var showsSearch: Bool {
+        searchFrame != nil && !showsFullAccessHint && notice == nil && !showsNextKeyboardChip
+    }
+
+    /// Where the strip's own chips and status may go: the strip, less the search key's cell
+    /// while it shows.
+    private var chipRoom: CGRect {
+        let all = CGRect(origin: .zero, size: bounds.size)
+        guard showsSearch, let searchFrame else { return all }
+        return searchFrame.midX < all.midX
+            ? CGRect(x: searchFrame.maxX, y: 0, width: max(0, all.width - searchFrame.maxX), height: all.height)
+            : CGRect(x: 0, y: 0, width: max(0, searchFrame.minX), height: all.height)
+    }
+
+    @objc private func handleSearch() {
+        onSearch?()
     }
 
     @objc private func handlePaste() {
@@ -389,6 +447,7 @@ final class KeyboardStripView: UIView {
 
     private func applyPalette() {
         statusLabel.textColor = palette.textMuted
+        searchKey.ink = palette.textBase
         var paste = pasteControl.configuration
         paste?.baseForegroundColor = palette.stripText
         pasteControl.configuration = paste
@@ -402,9 +461,7 @@ final class KeyboardStripView: UIView {
         undoChip.configuration = chip
         fullAccessHintView?.palette = palette
         noticeView?.palette = palette
-        for (item, slot) in Self.slots(for: currentSuggestions).enumerated() {
-            slotButtons[slot].configure(with: currentSuggestions[item], palette: palette, animated: false)
-        }
+        for button in slotButtons { button.applyPalette(palette) }
         updateDividers(animated: false)
     }
 
@@ -415,13 +472,21 @@ final class KeyboardStripView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let midY = contentCenterY
-        place(statusLabel, CGRect(x: 16, y: max(0, midY - 12), width: max(0, bounds.width - 32), height: 24))
+        let room = chipRoom
+        place(statusLabel, CGRect(x: room.minX + 16, y: max(0, midY - 12), width: max(0, room.width - 32), height: 24))
+        if let searchFrame {
+            place(searchKey, searchFrame)
+            // As far in from the bar's edge as the Hex mark is from the other.
+            let inset = KeyboardMetrics.appleIconCellWidth / 2
+            let leads = searchFrame.midX < bounds.midX
+            searchKey.glyphCenter = CGPoint(x: leads ? inset : searchFrame.width - inset, y: midY - searchFrame.minY)
+        }
         let chipH = min(34, max(18, min(bounds.height - 2 * pillInset, chipHeight ?? .infinity)))
         // On the keyboard's middle, as Paste and Next keyboard, kept inside the strip.
         let midX = barMidX ?? bounds.width / 2
         let chipSize = undoChip.sizeThatFits(CGSize(width: bounds.width, height: chipH))
         place(undoChip, CGRect(
-            x: max(0, min(bounds.width - chipSize.width, midX - chipSize.width / 2)),
+            x: max(room.minX, min(room.maxX - chipSize.width, midX - chipSize.width / 2)),
             y: max(0, midY - chipH / 2),
             width: chipSize.width,
             height: chipH
@@ -435,7 +500,7 @@ final class KeyboardStripView: UIView {
         let gap: CGFloat = 8
         let total = pair ? pasteW + gap + nextSize.width : (pasteShown ? pasteW : nextSize.width)
         // On the keyboard's middle, as the middle slot's word, kept inside the strip.
-        let startX = max(0, min(bounds.width - total, midX - total / 2))
+        let startX = max(room.minX, min(room.maxX - total, midX - total / 2))
         let chipY = max(0, midY - chipH / 2)
         place(pasteControl, CGRect(x: startX, y: chipY, width: pasteW, height: chipH))
         place(nextKeyboardChip, CGRect(
@@ -485,26 +550,33 @@ final class KeyboardStripView: UIView {
     /// Apple's dividers: 1 pt wide, ending on the slot boundary, centred on the words' line, no
     /// taller than a chip (24 pt where there's room), and only between two filled slots (nothing
     /// to show, no dividers, as Apple's bar in a field it offers nothing for). Apple's bar hides
-    /// both beside its bubble, and the one beside a revert. The last stands beside the Hex key.
+    /// both beside its bubble, and both beside the Undo pill. The third stands beside the Hex
+    /// key and the last, mirroring it, beside the search key.
     private var dividerFrames: [CGRect?] {
-        let none: [CGRect?] = [nil, nil, nil]
+        let none: [CGRect?] = [nil, nil, nil, nil]
         guard !showsUndo, !showsClipboard, !showsFullAccessHint, notice == nil, statusText == nil || !currentSuggestions.isEmpty,
               bounds.width > 60 else { return none }
-        let reverting = currentSuggestions.first?.kind == .revert
+        let revertSlot = slotButtons.firstIndex { $0.suggestion?.kind == .revert }
         let lineH: CGFloat = min(24, bounds.height - 2, chipHeight ?? .infinity, 2 * contentCenterY)
         let y = contentCenterY - lineH / 2
-        let slots = Self.slots(for: currentSuggestions)
-        let filled = Set(slots)
-        let bubbled: Set<Int> = appleBar ? Set(zip(currentSuggestions, slots).filter { $0.0.willAutoReplace || $0.0.kind == .revert }.map(\.1)) : []
+        let filled = Set(slotButtons.indices.filter { slotButtons[$0].suggestion != nil })
+        let bubbled = appleBar ? Set(filled.filter {
+            slotButtons[$0].suggestion?.willAutoReplace == true || slotButtons[$0].suggestion?.kind == .revert
+        }) : []
         var frames = none
         for (index, slot) in currentSlotFrames.prefix(2).enumerated()
-        where slot.maxX < bounds.width - 1 && filled.contains(index) && filled.contains(index + 1) && !(reverting && index == 0)
+        where slot.maxX < bounds.width - 1 && filled.contains(index) && filled.contains(index + 1)
+            && revertSlot != index && revertSlot != index + 1
             && !bubbled.contains(index) && !bubbled.contains(index + 1) {
             frames[index] = CGRect(x: slot.maxX - 1, y: y, width: 1, height: lineH)
         }
         let besideHex = hexOnLeading ? 0 : 2
         if dividerBesideHex, filled.contains(besideHex), !bubbled.contains(besideHex) {
             frames[2] = CGRect(x: hexOnLeading ? 0 : bounds.width - 1, y: y, width: 1, height: lineH)
+        }
+        let besideSearch = hexOnLeading ? 2 : 0
+        if showsSearch, let searchFrame, filled.contains(besideSearch), !bubbled.contains(besideSearch) {
+            frames[3] = CGRect(x: hexOnLeading ? searchFrame.minX - 1 : searchFrame.maxX, y: y, width: 1, height: lineH)
         }
         return frames
     }
@@ -525,7 +597,8 @@ final class KeyboardStripView: UIView {
                 let fade = CABasicAnimation(keyPath: "opacity")
                 fade.fromValue = (layer.presentation() ?? layer).opacity
                 fade.toValue = target
-                fade.duration = StripMotion.reduced ? StripMotion.reducedFade : (target == 1 ? SlotButton.letterIn : SlotButton.letterOut)
+                fade.duration = StripMotion.reduced ? SuggestionMorphLabel.reducedFadeDuration
+                    : (target == 1 ? SuggestionMorphLabel.fadeInDuration : SuggestionMorphLabel.fadeOutDuration)
                 fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 layer.add(fade, forKey: "opacity")
             }
@@ -548,6 +621,9 @@ final class KeyboardStripView: UIView {
             s["slot\(i)"] = progress
             s["slot\(i)X"] = x
         }
+        for (i, divider) in dividers.enumerated() {
+            s["divider\(i)"] = Double(divider.opacity)
+        }
         return s
     }
 
@@ -555,7 +631,7 @@ final class KeyboardStripView: UIView {
         onUndoDictation?()
     }
 
-    @objc private func handleSlotTap(_ sender: SlotButton) {
+    @objc private func handleSlotTap(_ sender: KeyboardStripSlot) {
         guard let item = Self.slots(for: currentSuggestions).firstIndex(of: sender.tag) else { return }
         onSelectSuggestion?(currentSuggestions[item])
     }
@@ -626,158 +702,7 @@ final class KeyboardStripView: UIView {
         }
     }
 
-    /// One suggestion slot backed by a crisp static `UILabel` and capsule `UIView` (zero
-    /// `CADisplayLink`s or per-frame CoreGraphics glyph layout).
-    private final class SlotButton: UIControl {
-        var inSystemPlatter = true { didSet { if inSystemPlatter != oldValue { updateVisuals() } } }
-        var pillInset: CGFloat = 0.5 { didSet { if pillInset != oldValue { setNeedsLayout() } } }
-        var textCenterY: CGFloat? { didSet { if textCenterY != oldValue { setNeedsLayout() } } }
-        var chipHeight: CGFloat? { didSet { if chipHeight != oldValue { setNeedsLayout() } } }
-        /// Apple's bar: the bubble fills the slot across, from `pillInset` down `chipHeight`.
-        var fillsCell = false { didSet { if fillsCell != oldValue { setNeedsLayout() } } }
 
-        static let letterIn: CFTimeInterval = 0.25
-        static let letterOut: CFTimeInterval = 0.2
-        private static let chipPadding: CGFloat = 12
-        private static let revertArrowSize: CGFloat = 13
-        private static let revertArrowGap: CGFloat = 5
-        private static let wordFont = UIFont.systemFont(ofSize: 17, weight: .regular)
-        private static let smallWordFont = UIFont.systemFont(ofSize: 15, weight: .regular)
-        private static let emojiFont = UIFont.systemFont(ofSize: 22, weight: .regular)
-        private static let revertArrowImage = UIImage(
-            systemName: "arrow.uturn.backward",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: revertArrowSize, weight: .medium)
-        )?.withRenderingMode(.alwaysTemplate)
-
-        private var suggestion: KeyboardSuggestion?
-        private var palette = FullKeyboardPalette(isDark: false)
-        private let pillView = UIView()
-        private let label = UILabel()
-        private var revertArrowView: UIImageView?
-
-        override init(frame: CGRect) {
-            super.init(frame: frame)
-            isOpaque = false
-            backgroundColor = .clear
-            isAccessibilityElement = false
-            isUserInteractionEnabled = false
-            accessibilityTraits = .button
-
-            pillView.isUserInteractionEnabled = false
-            pillView.isHidden = true
-            pillView.layer.cornerCurve = .circular
-            addSubview(pillView)
-
-            label.isUserInteractionEnabled = false
-            label.textAlignment = .center
-            label.lineBreakMode = .byTruncatingTail
-            label.isHidden = true
-            addSubview(label)
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) { fatalError() }
-
-        override var isHighlighted: Bool {
-            didSet {
-                guard isHighlighted != oldValue else { return }
-                updateVisuals()
-                setNeedsLayout()
-            }
-        }
-
-        func configure(with suggestion: KeyboardSuggestion?, palette: FullKeyboardPalette, animated _: Bool) {
-            self.suggestion = suggestion
-            self.palette = palette
-            isAccessibilityElement = suggestion != nil
-            isUserInteractionEnabled = suggestion != nil
-            accessibilityLabel = suggestion?.displayText
-            accessibilityHint = suggestion?.kind == .revert ? String(localized: "Undoes the autocorrection") : nil
-            label.text = suggestion?.displayText
-            label.isHidden = suggestion == nil
-            if suggestion?.kind == .revert, revertArrowView == nil {
-                let arrow = UIImageView(image: Self.revertArrowImage)
-                arrow.isUserInteractionEnabled = false
-                addSubview(arrow)
-                revertArrowView = arrow
-            }
-            revertArrowView?.isHidden = suggestion?.kind != .revert
-            updateVisuals()
-            setNeedsLayout()
-        }
-
-        private static func bubbled(_ suggestion: KeyboardSuggestion) -> Bool {
-            suggestion.willAutoReplace || suggestion.kind == .revert
-        }
-
-        private func updateVisuals() {
-            guard let suggestion else {
-                pillView.isHidden = true
-                revertArrowView?.isHidden = true
-                return
-            }
-            let showsPill = Self.bubbled(suggestion) || isHighlighted
-            pillView.isHidden = !showsPill
-            if showsPill {
-                pillView.backgroundColor = isHighlighted ? palette.stripPillPressedFill : palette.stripPillFill
-            }
-            let ink = showsPill ? palette.stripPillText : palette.stripText
-            label.textColor = ink
-            revertArrowView?.tintColor = ink
-        }
-
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            guard let suggestion, bounds.width > 0 else { return }
-            let midY = textCenterY ?? bounds.height * 0.5
-            let isRevert = suggestion.kind == .revert
-            let arrowRoom = isRevert ? Self.revertArrowSize + Self.revertArrowGap : 0
-            let textMidX = (bounds.width - arrowRoom) / 2
-            let maxTextW = max(20, bounds.width - 12 - arrowRoom)
-
-            let primaryFont = suggestion.kind == .emoji ? Self.emojiFont : Self.wordFont
-            label.font = primaryFont
-            var measured = label.sizeThatFits(CGSize(width: .greatestFiniteMagnitude, height: bounds.height))
-            if suggestion.kind != .emoji, measured.width > maxTextW {
-                label.font = Self.smallWordFont
-                measured = label.sizeThatFits(CGSize(width: .greatestFiniteMagnitude, height: bounds.height))
-            }
-            let wordW = min(maxTextW, ceil(measured.width))
-            let wordH = ceil(measured.height)
-            let wordX = textMidX - wordW / 2
-            label.frame = CGRect(x: wordX, y: midY - wordH / 2, width: wordW, height: wordH)
-
-            if isRevert, let arrow = revertArrowView {
-                let size = arrow.intrinsicContentSize
-                arrow.frame = CGRect(
-                    x: wordX + wordW + Self.revertArrowGap,
-                    y: midY - size.height / 2,
-                    width: size.width,
-                    height: size.height
-                )
-            }
-
-            if !pillView.isHidden {
-                let chipH = chipHeight ?? max(22, bounds.height - 2 * pillInset)
-                let chipW = min(bounds.width, wordW + arrowRoom + 2 * Self.chipPadding)
-                let chip = fillsCell
-                    ? CGRect(x: 0, y: midY - chipH / 2, width: bounds.width, height: chipH)
-                    : CGRect(
-                        x: max(0, min(bounds.width - chipW, wordX - (chipW - wordW - arrowRoom) / 2)),
-                        y: midY - chipH / 2,
-                        width: chipW,
-                        height: chipH
-                    )
-                pillView.frame = chip
-                pillView.layer.cornerRadius = chip.height / 2
-            }
-        }
-
-        func debugSample() -> (Double, Double) {
-            let x = suggestion == nil ? -1 : Double(label.frame.minX + frame.minX)
-            return (1, x)
-        }
-    }
 }
 /// A two-line message with a chip that replaces the strip for a few seconds, in the Full Access
 /// hint's shape: "Couldn't translate, pasted as spoken" over its fix, and Open Hex.
@@ -981,6 +906,11 @@ nonisolated extension KeyboardMetrics {
     /// equal cells (iPhone 17 Pro Max, iOS 27.2.1, a TestFlight tester's screenshot; the simulator
     /// shows no icon). Hex's key takes that cell at its own end of the bar.
     static let appleIconCellWidth: CGFloat = 59
+    /// The search key's cell, at the other end: its magnifying glass centred where the Hex mark
+    /// is in its own cell (`appleIconCellWidth / 2` from the bar's edge), and its divider about
+    /// 14 pt past the glass, as the Hex key's is past its 30 pt disc, so the three words get the
+    /// room the cell gives up.
+    static let searchCellWidth: CGFloat = 52
     /// Hex's key in Apple's bar keeps the 44 × 28 pt mark it had in the 38 pt strip.
     static let barHexKeyHeight: CGFloat = 28
     /// Apple's bar was measured on iOS 26 and 27 (`KeyboardLanguage.systemMajorVersion`); iOS 18
@@ -1002,5 +932,47 @@ nonisolated extension KeyboardMetrics {
     var stripLineBand: (top: CGFloat, height: CGFloat) {
         let half = min(stripTextCenter, stripHeight - stripTextCenter)
         return (stripTextCenter - half, 2 * half)
+    }
+}
+
+/// Raycast's search key, at the strip's other end from the Hex key: a magnifying glass in the
+/// bar's full ink (as Raycast's is white on its dark bar), on the words' line. It does nothing
+/// yet (`KeyboardStripView.onSearch`).
+@MainActor
+final class StripSearchKey: UIControl {
+    var ink: UIColor = .label { didSet { glyph.tintColor = ink } }
+    /// Where the glass centres, in this view's coordinates: on the words' line, as far in from
+    /// the bar's edge as the Hex mark.
+    var glyphCenter: CGPoint? { didSet { if glyphCenter != oldValue { setNeedsLayout() } } }
+
+    /// Measured from Raycast's keyboard: about 17 pt across, its ring drawn about 1.8 pt thick.
+    private let glyph = UIImageView(image: UIImage(
+        systemName: "magnifyingglass",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 17.5, weight: .medium)
+    ))
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        backgroundColor = .clear
+        glyph.isUserInteractionEnabled = false
+        glyph.contentMode = .center
+        addSubview(glyph)
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityLabel = String(localized: "Search")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isHighlighted: Bool {
+        didSet { if isHighlighted != oldValue { glyph.alpha = isHighlighted ? 0.35 : 1 } }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        glyph.sizeToFit()
+        glyph.center = glyphCenter ?? CGPoint(x: bounds.midX, y: bounds.midY)
     }
 }

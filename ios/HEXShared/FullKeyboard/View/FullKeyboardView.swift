@@ -42,9 +42,6 @@ final class FullKeyboardView: UIView {
     let accentCallout = AccentCalloutView()
     let hexKey = HexKeyControl()
     let globeButton = UIButton(type: .custom)
-    /// The words' side of the soft edge the recording bar's dots come out of the Hex key behind
-    /// (`StripRevealMask`); only while the bar is coming, shown, or going.
-    var wordsMask: StripRevealMask?
     var recordingPanel: HexKeyRecordingPanel?
     /// The words so far over the keys while recording (Show words as you speak).
     let livePreview = LiveDictationPreviewHost()
@@ -186,7 +183,7 @@ final class FullKeyboardView: UIView {
     /// From the emoji key to the panel's suggestions laid out, for probes.
     var lastEmojiPanelLatency: TimeInterval?
 
-    /// Exposed so unit tests can verify lazy allocation and teardown of the Metal recording panel.
+    /// Exposed so unit tests can verify lazy allocation and teardown of the recording panel.
     var hasAllocatedRecordingPanel: Bool { recordingPanel != nil }
 
     init(model: KeyboardViewModel, target: KeyboardTextTarget, autocorrect: AutocorrectEngine? = nil) {
@@ -301,6 +298,8 @@ final class FullKeyboardView: UIView {
             self?.onReturnKey?()
         }
         engine.onEmojiKey = { [weak self] in self?.emojiKeyTapped() }
+        engine.recentEmojiForHold = { [weak self] in self?.recentEmojiForHold() ?? [] }
+        engine.onRecentEmojiPick = { [weak self] emoji in self?.pickRecentEmoji(emoji) }
         engine.onDismissKey = { [weak self] in self?.hostController?.dismissKeyboard() }
         engine.onLanguageSwipe = { [weak self] step in self?.switchLanguage(by: step) }
         routedTarget.onSearchReturn = { [weak self] in self?.endEmojiSearch() }
@@ -606,7 +605,10 @@ final class FullKeyboardView: UIView {
         engine.selectionTextChanged()
         if engine.didSwitchField {
             plane.cancelAllTouches()
+            let wasAppearing = stripView.appearing
+            stripView.appearing = true
             engine.configureForField()
+            stripView.appearing = wasAppearing
             refreshEmojiKey()
         } else {
             engine.textDidChange()
@@ -648,7 +650,7 @@ final class FullKeyboardView: UIView {
         stripView.appearing = false
     }
 
-    /// Releases transient popups and idle Metal panels when the keyboard hides while keeping the
+    /// Releases transient popups and the idle recording panel when the keyboard hides while keeping the
     /// core key plane and lexicon warm for instant re-appearance.
     func keyboardDidDisappear() {
         closeEmojiPanel()
@@ -659,6 +661,7 @@ final class FullKeyboardView: UIView {
             panel.tearDown()
             panel.removeFromSuperview()
             recordingPanel = nil
+            stripView.holdsStill = false
         }
     }
 
@@ -680,6 +683,7 @@ final class FullKeyboardView: UIView {
             panel.tearDown()
             panel.removeFromSuperview()
             recordingPanel = nil
+            stripView.holdsStill = false
         }
     }
 
@@ -739,17 +743,25 @@ final class FullKeyboardView: UIView {
                 ? CGRect(x: hex.hitFrame.maxX, y: bar.minY, width: bar.maxX - hex.hitFrame.maxX, height: bar.height)
                 : CGRect(x: bar.minX, y: bar.minY, width: hex.hitFrame.minX - bar.minX, height: bar.height)
         }
+        // And up to the search key's cell at the other end.
+        let search = layout.stripSearchFrame
+        if let search {
+            bar = layout.hexOnLeading
+                ? CGRect(x: bar.minX, y: bar.minY, width: search.minX - bar.minX, height: bar.height)
+                : CGRect(x: search.maxX, y: bar.minY, width: bar.maxX - search.maxX, height: bar.height)
+        }
         stripView.barTouchFrame = bar.offsetBy(dx: -layout.stripFrame.minX, dy: -layout.stripFrame.minY)
+        stripView.searchFrame = search?.offsetBy(dx: -layout.stripFrame.minX, dy: -layout.stripFrame.minY)
 
         hexKey.cornerRadius = layout.metrics.cornerRadius
         if let hex = layout.key(.hex) {
             hexKey.inStrip = hex.row < 0
-            // Bounds and centre: the key may be mid-scale as the recording bar comes and goes.
             let hit = hex.hitFrame.offsetBy(dx: 0, dy: lift)
             hexKey.bounds = CGRect(origin: .zero, size: hit.size)
             hexKey.center = CGPoint(x: hit.midX, y: hit.midY)
             hexKey.keycapFrame = hex.frame.offsetBy(dx: -hex.hitFrame.minX, dy: -hex.hitFrame.minY)
             hexKey.markCenterY = layout.metrics.stripTop + layout.metrics.stripTextCenter - hex.hitFrame.minY
+            hexKey.stripDiscDiameter = layout.metrics.dictationDiscDiameter
         }
         if let globe = layout.key(.globe), emojiPanel == nil || routedTarget.isSearching {
             globeButton.isHidden = false
@@ -759,14 +771,7 @@ final class FullKeyboardView: UIView {
         }
         layoutEmoji(content: content, lift: lift)
 
-        if let panel = recordingPanel {
-            panel.frame = recordingPanelFrame
-            panel.horizontalInset = layout.horizontalInset
-            panel.metrics = layout.metrics
-            panel.sideKeyWidth = layout.modifierWidth
-            panel.hexOnLeading = layout.hexOnLeading
-            panel.column = layout.isSplit ? layout.liveColumn : nil
-        }
+        if let panel = recordingPanel { layoutRecordingPanel(panel) }
         if let menu = styleMenu, let hex = layout.key(.hex) {
             menu.frame = bounds
             menu.anchor = hex.frame
@@ -891,6 +896,7 @@ final class FullKeyboardView: UIView {
             raw: engine.suggestions,
             contextTail: contextTail,
             quiet: quiet,
+            awaitingSuggestions: engine.isAwaitingSuggestions,
             showsEmoji: showsEmojiSuggestions,
             shortcodes: emojiShortcodesEnabled
         )
@@ -913,6 +919,7 @@ final class FullKeyboardView: UIView {
         }
         stripView.update(
             suggestions: suggestions,
+            awaitingSuggestions: engine.isAwaitingSuggestions && !hidesWordSuggestions,
             showsUndo: lastDictation != nil,
             statusText: status,
             clipboard: clipboardOffer,
@@ -925,6 +932,7 @@ final class FullKeyboardView: UIView {
         let raw: [KeyboardSuggestion]
         let contextTail: String
         let quiet: Bool
+        let awaitingSuggestions: Bool
         let showsEmoji: Bool
         let shortcodes: Bool
     }
@@ -962,10 +970,7 @@ final class FullKeyboardView: UIView {
 
     func refreshRecordingPanel() {
         guard let panel = recordingPanel, showsRecording else { return }
-        panel.update(
-            phase: model.dotScopePhase,
-            style: model.style
-        )
+        panel.update(phase: model.dotScopePhase)
     }
 
     /// The snapshot stage's motion scenes press the Hex key the way a finger would before recording.
@@ -983,7 +988,7 @@ final class FullKeyboardView: UIView {
             "hex": alpha(hexKey),
             "hexX": frame(hexKey).midX,
             "hexScale": Double((hexKey.layer.presentation() ?? hexKey.layer).transform.m11),
-            "edge": wordsMask.map { Double(($0.layer.presentation() ?? $0.layer).frame.minX + StripRevealMask.reach + stripView.frame.minX) } ?? -1,
+            "stripDrop": Double((stripView.layer.presentation() ?? stripView.layer).transform.m42),
             "panel": alpha(recordingPanel),
             "keys": alpha(plane),
         ]
@@ -995,7 +1000,10 @@ final class FullKeyboardView: UIView {
     }
 
     func makeRecordingPanel() -> HexKeyRecordingPanel {
-        let panel = HexKeyRecordingPanel(loudness: { [weak model] in model?.liveLoudnessDB ?? -62 })
+        let panel = HexKeyRecordingPanel(
+            loudness: { [weak model] in model?.liveLoudnessDB ?? -62 },
+            spectrum: { [weak model] time in model?.liveSpectrumProvider?(time) }
+        )
         panel.alpha = 0
         panel.onDone = { [weak self] in
             self?.typingLog?.ui("dictation_stop")
@@ -1005,7 +1013,6 @@ final class FullKeyboardView: UIView {
             self?.typingLog?.ui("dictation_cancel")
             self?.model.onCancelTap?()
         }
-        panel.hexOnLeading = engine.layout.hexOnLeading
         insertSubview(panel, belowSubview: callout)
         recordingPanel = panel
         setNeedsLayout()

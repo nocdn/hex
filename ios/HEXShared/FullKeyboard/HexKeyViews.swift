@@ -1,14 +1,14 @@
 import UIKit
 
-/// The Hex key right of space. Warm session: an orange core, and a hold records here.
-/// Otherwise the plain mark: the keyboard dictates itself, says why it can't with Open Hex
+/// Dictation key in the suggestion strip or beside space. Its center bar marks a warm session.
+/// Outside a warm session, the keyboard dictates itself, says why it can't with Open Hex
 /// (iOS 26 and later), or before iOS 26 opens Hex to record.
 /// A tap dictates, a hold dictates until released (push to talk), and sliding opens the
 /// style menu (`HexKeyGesture`).
 @MainActor
 final class HexKeyControl: UIControl {
     var palette = FullKeyboardPalette(isDark: false) { didSet { if palette != oldValue { setNeedsDisplay() } } }
-    /// Sits in the suggestion strip instead of the bottom row (prototype).
+    /// Sits in the suggestion strip instead of the bottom row.
     var inStrip = false { didSet { if inStrip != oldValue { setNeedsDisplay() } } }
     var isWarm = false { didSet { if isWarm != oldValue { setNeedsDisplay(); updateAccessibility() } } }
     /// A tap opens Hex to record there (before iOS 26, where the keyboard can't dictate itself).
@@ -22,6 +22,7 @@ final class HexKeyControl: UIControl {
     /// In the strip, the suggestions' line in this view's coordinates
     /// (`KeyboardMetrics.stripTextCenter`): the mark centres on it, beside the words.
     var markCenterY: CGFloat? { didSet { if markCenterY != oldValue { setNeedsDisplay() } } }
+    var stripDiscDiameter = DictationStripAppearance.diameter { didSet { if stripDiscDiameter != oldValue { setNeedsDisplay() } } }
 
     /// The finger landed on the key, with when (wall clock, from the touch's own timestamp).
     var onPress: ((TimeInterval) -> Void)?
@@ -139,11 +140,7 @@ final class HexKeyControl: UIControl {
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
         let cap = keycapFrame == .zero ? bounds : keycapFrame
-        // In the strip the mark sits on the suggestions' line, as tall as fits evenly around it
-        // there (27 pt, the height of iOS's globe and dictation glyphs below the keyboard, or less
-        // where the line leaves less room), and so does its pressed chip.
         let markMidY = inStrip ? (markCenterY ?? cap.midY) : cap.midY
-        let room = inStrip ? 2 * min(markMidY - cap.minY, cap.maxY - markMidY) : cap.height
         if !inStrip {
             context.fillKeycap(
                 cap,
@@ -151,33 +148,21 @@ final class HexKeyControl: UIControl {
                 shadow: palette.keyShadow,
                 radius: cornerRadius
             )
-        } else if isHighlighted {
-            // In the strip the chip is on iOS's glass, not a key: the system's pressed grey.
-            palette.systemPressedFill.setFill()
-            let chip = CGRect(x: cap.minX, y: markMidY - room / 2, width: cap.width, height: room)
-            UIBezierPath(roundedRect: chip, cornerRadius: room / 2).fill()
         }
-        let markSize: CGFloat = inStrip ? min(27, room) : min(19, cap.height * 0.56)
-        let markRect = CGRect(x: cap.midX - markSize / 2, y: markMidY - markSize / 2, width: markSize, height: markSize)
-        if isWarm {
-            HexMarkPath.draw(in: context, rect: markRect, color: ink, coreColor: palette.warmCore)
-        } else {
-            // A tap dictates inside the keyboard now, so no ↗ "opens Hex" badge.
-            HexMarkPath.draw(in: context, rect: markRect, color: ink, coreColor: nil)
-        }
+        let diameter = inStrip ? stripDiscDiameter : min(30, max(0, cap.height - 8))
+        let disc = DictationStripAppearance.disc(in: cap, centeredAt: markMidY, diameter: diameter)
+        DictationStripAppearance.fill(disc, with: isHighlighted ? palette.dictationDiscPressed : palette.dictationDisc)
+        DictationStripAppearance.waveform(in: disc, ink: palette.dictationInk, centerInk: isWarm ? palette.warmCore : nil)
         if let translatingTo {
-            drawTranslationBadge(TranslationPasteChoice.badge(target: translatingTo), keycap: cap, mark: markRect)
+            drawTranslationBadge(TranslationPasteChoice.badge(target: translatingTo), keycap: cap, mark: disc.insetBy(dx: 5, dy: 5))
         }
     }
-
-    /// The mark's colour: a key's label on its keycap, the glass's ink in the strip.
-    private var ink: UIColor { inStrip ? palette.textBase : palette.keyText }
 
     /// "EN" in a small capsule at the keycap's top trailing corner, over the mark's edge.
     private func drawTranslationBadge(_ code: String, keycap cap: CGRect, mark: CGRect) {
         let attributes: [NSAttributedString.Key: Any] = [
             .font: UIFont.systemFont(ofSize: 8.5, weight: .bold),
-            .foregroundColor: (inStrip ? palette.isDark : palette.keysAreDark) ? UIColor.black : UIColor.white,
+            .foregroundColor: palette.dictationInk,
         ]
         let size = (code as NSString).size(withAttributes: attributes)
         let height: CGFloat = 12
@@ -186,7 +171,7 @@ final class HexKeyControl: UIControl {
         let x = inStrip ? mark.maxX - width / 2 : min(cap.maxX - width - 2, mark.maxX - 3)
         let y = inStrip ? mark.minY - height / 2 : cap.minY + 2
         let badge = CGRect(x: x, y: y, width: width, height: height)
-        ink.setFill()
+        palette.dictationDisc.setFill()
         UIBezierPath(roundedRect: badge, cornerRadius: height / 2).fill()
         (code as NSString).draw(
             at: CGPoint(x: badge.midX - size.width / 2, y: badge.midY - size.height / 2),
@@ -208,22 +193,14 @@ enum MotionDebug {
     nonisolated static let reduceMotion = ProcessInfo.processInfo.arguments.contains("--reduce-motion")
 }
 
-/// The recording strip's one spring family (Kit's motion tokens, no bounce): the bar, its
-/// dots, ✕ and ✓, and the spinner all move on these, so nothing in the strip runs on its own clock.
+/// Motion preferences and the no-bounce spring used by keyboard strip chips.
 enum StripMotion {
     /// Things arriving: ✕ and ✓, the Hex key coming back, the spinner, the dots cooling.
     static let settle: TimeInterval = 0.3
     /// Things leaving, a fifth quicker.
     static let settleExit: TimeInterval = 0.24
-    /// The soft edge the dots come out of the Hex key behind, across the bar, and home again.
-    static let grow: TimeInterval = 0.4
-    static let shrink: TimeInterval = 0.32
-    /// ✓'s mark handing its spot to the spinner.
-    static let markExit: TimeInterval = 0.15
     /// Reduce Motion: a fade and nothing else.
     static let reducedFade: TimeInterval = 0.18
-    /// ✕, ✓ and the Hex key start this much smaller and grow into place as they fade in.
-    static let controlScale: CGFloat = 0.86
 
     /// Settings › Keyboard › Animate suggestions, as the keyboard last synced it
     /// (`FullKeyboardView.syncSettings`): off, everything here fades as under Reduce Motion.
@@ -249,239 +226,6 @@ enum StripMotion {
             options: fresh ? [.allowUserInteraction] : [.beginFromCurrentState, .allowUserInteraction],
             animations: changes, completion: completion
         )
-    }
-}
-
-/// While recording, this replaces the suggestion strip only, so the keys stay put: a Dot
-/// Scope well that takes the rest of the strip, then ✕ and Done, ✓ where the Hex key was.
-/// With the Hex key on the left it mirrors: ✓, ✕, then the well.
-@MainActor
-final class HexKeyRecordingPanel: UIView {
-    var palette = FullKeyboardPalette(isDark: false) { didSet { if palette != oldValue { applyPalette() } } }
-    var onDone: (() -> Void)?
-    var onCancel: (() -> Void)?
-
-    let scope: DotScopeHostView
-    private let well = UIView()
-    private let cancelButton = PanelKeyButton()
-    private let doneButton = PanelKeyButton()
-    private let doneSpinner = UIActivityIndicatorView(style: .medium)
-    private var currentPhase: DotScopePhase?
-    private var showsSpinner = false
-    /// Width of one modifier key, so ✕ lines up with 123 + space's start.
-    var sideKeyWidth: CGFloat = 50 { didSet { setNeedsLayout() } }
-    var horizontalInset: CGFloat = 0 { didSet { setNeedsLayout() } }
-    var metrics = KeyboardMetrics.portrait { didSet { setNeedsLayout() } }
-    /// The Hex key sits on the left (Settings › Keyboard › Hex key): ✓ and ✕ lead.
-    var hexOnLeading = false { didSet { if hexOnLeading != oldValue { setNeedsLayout() } } }
-    /// The x's a live dictation keeps to on the split keyboard (`KeyboardLayout.liveColumn`):
-    /// the well, ✕ and ✓ stay between them. nil: the keys' own edges.
-    var column: ClosedRange<CGFloat>? { didSet { if column != oldValue { setNeedsLayout() } } }
-
-    init(loudness: @escaping () -> Float) {
-        var tuning = DotScopeTuning.bar(leadingInset: 0, trailingInset: 0, fade: 24, spacing: 2.7)
-        tuning.height = Float(KeyboardMetrics.portrait.stripPillHeight)
-        tuning.transition = Float(StripMotion.settle)
-        // Cap drawables at 2 inside the keyboard extension to save ~2.2 MB of IOSurface RAM.
-        scope = DotScopeHostView(tuning: tuning, maximumDrawableCount: 2)
-        super.init(frame: .zero)
-        scope.drawPlate = false
-        scope.look = .strip
-        scope.loudnessProvider = loudness
-        scope.reduceMotion = StripMotion.reduced
-        scope.hostFades = true
-        scope.useDemoVoice = ProcessInfo.processInfo.arguments.contains("--snap-state")
-
-        well.layer.cornerRadius = 20
-        well.layer.cornerCurve = .continuous
-        well.clipsToBounds = true
-        well.addSubview(scope)
-
-        cancelButton.symbol = "xmark"
-        cancelButton.accessibilityLabel = "Cancel dictation"
-        cancelButton.addTarget(self, action: #selector(cancel), for: .touchUpInside)
-        doneButton.symbol = "checkmark"
-        doneButton.isPrimary = true
-        doneButton.accessibilityLabel = "Done"
-        doneButton.addTarget(self, action: #selector(done), for: .touchUpInside)
-
-        doneSpinner.hidesWhenStopped = true
-        doneSpinner.color = palette.keyText
-        doneSpinner.isUserInteractionEnabled = false
-        for view in [well, cancelButton, doneButton, doneSpinner] {
-            addSubview(view)
-        }
-        applyPalette()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    func tearDown() {
-        scope.phase = .hidden
-        scope.tearDown()
-    }
-
-    func update(phase: DotScopePhase, style _: DictationStyle = .polished) {
-        guard phase != currentPhase else { return }
-        let wasShowingSpinner = showsSpinner
-        let firstUpdate = currentPhase == nil
-        currentPhase = phase
-        showsSpinner = phase == .starting || phase == .processing
-        scope.phase = phase
-        // The scope, then two round buttons, ✕ and ✓; while starting (waiting for the first
-        // audio buffer) and while transcribing, ✓'s spot shows the spinner so there's one place
-        // to look and no checkmark before the mic is live, while ✕ still cancels.
-        doneButton.isPrimary = true
-        doneButton.isEnabled = !showsSpinner
-        doneButton.accessibilityLabel = switch phase {
-        case .starting: String(localized: "Starting microphone")
-        case .processing: String(localized: "Transcribing")
-        default: String(localized: "Done")
-        }
-        if firstUpdate {
-            doneButton.symbol = showsSpinner ? nil : "checkmark"
-            if showsSpinner {
-                doneSpinner.alpha = 1
-                doneSpinner.transform = .identity
-                doneSpinner.startAnimating()
-            } else {
-                doneSpinner.alpha = 0
-                doneSpinner.stopAnimating()
-            }
-        } else if showsSpinner != wasShowingSpinner {
-            swapDone(toSpinner: showsSpinner)
-        } else {
-            doneButton.symbol = showsSpinner ? nil : "checkmark"
-        }
-    }
-
-    /// ✕ and ✓ at rest (shown), or gone: ✓ a little smaller in the Hex key's spot, and ✕ tucked
-    /// under it, so ✕ slides out from ✓ as it comes. With Reduce Motion they only fade.
-    func setControls(shown: Bool) {
-        let moves = !StripMotion.reduced
-        let s = StripMotion.controlScale
-        let small = CGAffineTransform(scaleX: s, y: s)
-        doneButton.alpha = shown ? 1 : 0
-        cancelButton.alpha = shown ? 1 : 0
-        doneButton.transform = shown || !moves ? .identity : small
-        let tuck = doneButton.center.x - cancelButton.center.x
-        cancelButton.transform = shown || !moves ? .identity : CGAffineTransform(translationX: tuck, y: 0).scaledBy(x: s, y: s)
-        // The spinner in ✓'s spot leaves with it, into the Hex key's spot.
-        doneSpinner.alpha = shown && showsSpinner ? 1 : 0
-        doneSpinner.transform = shown || !moves ? .identity : small
-    }
-
-    /// The well's frame in the panel: where the dots are.
-    var wellFrame: CGRect { well.frame }
-
-    /// The dots' side of the soft edge they come out of the Hex key behind.
-    var dotsMask: StripRevealMask? {
-        get { well.mask as? StripRevealMask }
-        set { well.mask = newValue }
-    }
-
-    /// ✓ hands its spot to the spinner (and back) on the scope's own spring: the mark fades
-    /// and shrinks a little as the spinner grows in, so the button never stands empty.
-    private func swapDone(toSpinner: Bool) {
-        let animated = window != nil
-        let moves = animated && !StripMotion.reduced
-        let small = CGAffineTransform(scaleX: 0.6, y: 0.6)
-        if toSpinner {
-            doneSpinner.alpha = 0
-            doneSpinner.transform = moves ? small : .identity
-            doneSpinner.startAnimating()
-        }
-        let changes = {
-            self.doneSpinner.alpha = toSpinner ? 1 : 0
-            self.doneSpinner.transform = toSpinner || !moves ? .identity : small
-        }
-        guard animated else {
-            doneButton.symbol = toSpinner ? nil : "checkmark"
-            changes()
-            if !toSpinner { doneSpinner.stopAnimating() }
-            return
-        }
-        UIView.transition(
-            with: doneButton,
-            duration: toSpinner ? StripMotion.markExit : StripMotion.settle,
-            options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState]
-        ) {
-            self.doneButton.symbol = toSpinner ? nil : "checkmark"
-        }
-        UIView.animate(
-            springDuration: StripMotion.settle, bounce: 0, initialSpringVelocity: 0,
-            delay: (toSpinner ? 0.06 : 0) * MotionDebug.slow,
-            options: [.beginFromCurrentState, .allowUserInteraction], animations: changes
-        ) { _ in
-            if !toSpinner, !self.showsSpinner { self.doneSpinner.stopAnimating() }
-        }
-    }
-
-    private func applyPalette() {
-        scope.isDark = palette.isDark
-        cancelButton.palette = palette
-        doneButton.palette = palette
-        // On the Done key, in a key's label colour.
-        doneSpinner.color = palette.keyText
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let innerLeft = column?.lowerBound ?? horizontalInset + metrics.side
-        let innerRight = column?.upperBound ?? bounds.width - horizontalInset - metrics.side
-        // The strip's pill height, as far below its top as its pills are (on the words' line).
-        let rowH = metrics.stripPillHeight
-        let rowY = metrics.stripInset
-
-        doneButton.cornerRadius = rowH / 2
-        cancelButton.cornerRadius = rowH / 2
-        // Bounds and centre, not frames: ✕ and ✓ may be mid-scale as they come and go.
-        let doneRect: CGRect
-        let cancelRect: CGRect
-        if hexOnLeading {
-            doneRect = CGRect(x: innerLeft, y: rowY, width: rowH, height: rowH)
-            cancelRect = CGRect(x: doneRect.maxX + 6, y: rowY, width: rowH, height: rowH)
-        } else {
-            doneRect = CGRect(x: innerRight - rowH, y: rowY, width: rowH, height: rowH)
-            cancelRect = CGRect(x: doneRect.minX - 6 - rowH, y: rowY, width: rowH, height: rowH)
-        }
-        for (button, rect) in [(doneButton, doneRect), (cancelButton, cancelRect)] {
-            button.bounds = CGRect(origin: .zero, size: rect.size)
-            button.center = CGPoint(x: rect.midX, y: rect.midY)
-        }
-        doneSpinner.center = CGPoint(x: doneRect.midX, y: doneRect.midY)
-
-        let wellLeft = hexOnLeading ? cancelRect.maxX + 6 : innerLeft
-        let wellRight = hexOnLeading ? innerRight : cancelRect.minX - 6
-        well.frame = CGRect(x: wellLeft, y: rowY, width: max(24, wellRight - wellLeft), height: rowH)
-        scope.frame = well.bounds
-    }
-
-    @objc private func done() { onDone?() }
-    @objc private func cancel() { onCancel?() }
-
-    func debugMotionSample() -> [String: Double] {
-        func layer(_ view: UIView) -> CALayer { view.layer.presentation() ?? view.layer }
-        let pose = scope.debugPose
-        return [
-            "cancel": view(cancelButton),
-            "cancelX": layer(cancelButton).frame.midX,
-            "cancelScale": Double(layer(cancelButton).transform.m11),
-            "done": view(doneButton),
-            "doneScale": Double(layer(doneButton).transform.m11),
-            "spinner": doneSpinner.isAnimating ? view(doneSpinner) : 0,
-            "doneSymbol": showsSpinner ? 0 : 1,
-            "scopeOpacity": Double(pose.opacity),
-            "scopeLive": Double(pose.live),
-            "scopeCool": Double(pose.cool),
-            "scopeGrid": Double(pose.grid),
-            "scopeGlow": Double(pose.glow),
-        ]
-    }
-
-    private func view(_ v: UIView) -> Double {
-        v.isHidden ? 0 : Double((v.layer.presentation() ?? v.layer).opacity)
     }
 }
 
@@ -978,38 +722,5 @@ final class HexStyleMenuView: UIView {
                 )
             }
         }
-    }
-}
-/// A mask with one soft vertical edge: clear on one side, opaque on the other, and a
-/// `feather`-wide ramp between, so whatever it uncovers comes in behind a soft edge, never a
-/// hard crop. Move the edge with `place(bandStart:)` inside an animation.
-final class StripRevealMask: UIView {
-    static let feather: CGFloat = 44
-    /// How far the mask reaches either side of its edge, past anything it covers.
-    static let reach: CGFloat = 2000
-    let opaqueAfter: Bool
-
-    override class var layerClass: AnyClass { CAGradientLayer.self }
-
-    init(opaqueAfter: Bool) {
-        self.opaqueAfter = opaqueAfter
-        super.init(frame: CGRect(x: 0, y: -200, width: Self.reach * 2 + Self.feather, height: 600))
-        let gradient = layer as! CAGradientLayer
-        let clear = UIColor.clear.cgColor
-        let solid = UIColor.black.cgColor
-        gradient.colors = opaqueAfter ? [clear, clear, solid, solid] : [solid, solid, clear, clear]
-        let w = bounds.width
-        gradient.locations = [0, NSNumber(value: Double(Self.reach / w)), NSNumber(value: Double((Self.reach + Self.feather) / w)), 1]
-        gradient.startPoint = CGPoint(x: 0, y: 0.5)
-        gradient.endPoint = CGPoint(x: 1, y: 0.5)
-        isUserInteractionEnabled = false
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    /// Puts the ramp's start at `x` in the masked view's coordinates.
-    func place(bandStart x: CGFloat) {
-        center = CGPoint(x: x - Self.reach + bounds.width / 2, y: center.y)
     }
 }

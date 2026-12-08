@@ -825,12 +825,26 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
         return minX...(minX + column)
     }
 
+    /// Raycast's search key: in Apple's bar, while the Hex key has its cell at one end of the
+    /// strip, a narrower cell at the other end, where Apple's bar keeps its writing tools icon
+    /// (`KeyboardMetrics.searchCellWidth`). It sits inside `stripFrame`, which the strip's hint
+    /// and notices still span.
+    var stripSearchFrame: CGRect? {
+        guard metrics.appleBar, !isSplit, let hex = key(.hex), hex.row < 0 else { return nil }
+        let strip = stripFrame
+        let cell = KeyboardMetrics.searchCellWidth
+        return CGRect(x: hexOnLeading ? strip.maxX - cell : strip.minX, y: strip.minY, width: cell, height: strip.height)
+    }
+
     /// The three suggestion slots, in keyboard coordinates: thirds of the bar, as Apple's are
     /// (its dividers sit at a third and two thirds of the keyboard), with the Hex key's room
-    /// taken from the slot beside it. In Apple's bar, thirds of what the Hex key's cell leaves,
-    /// as Apple's three cells share what its icon's cell leaves.
+    /// taken from the slot beside it. In Apple's bar, thirds of what the Hex key's and the
+    /// search key's cells leave, as Apple's three cells share what its icon's cell leaves.
     var stripSlotFrames: [CGRect] {
-        let strip = stripFrame
+        var strip = stripFrame
+        if let search = stripSearchFrame {
+            strip = strip.divided(atDistance: search.width, from: hexOnLeading ? .maxXEdge : .minXEdge).remainder
+        }
         let bar = metrics.appleBar ? strip : stripBarFrame
         let third = bar.width / 3
         return (0..<3).map { index in

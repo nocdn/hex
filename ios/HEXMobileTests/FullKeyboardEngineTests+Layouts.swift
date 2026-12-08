@@ -17,7 +17,7 @@ extension FullKeyboardEngineTests {
         let view = FullKeyboardView(model: model, target: target)
         view.frame = CGRect(x: 0, y: 0, width: 393, height: 254)
         view.layoutIfNeeded()
-        XCTAssertFalse(view.hasAllocatedRecordingPanel, "no Metal scope allocated while typing")
+        XCTAssertFalse(view.hasAllocatedRecordingPanel, "no recording controls allocated while typing")
 
         let t: TimeInterval = 1_000
         model.applyBridgeState(
@@ -42,7 +42,50 @@ extension FullKeyboardEngineTests {
             animated: false
         )
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        XCTAssertFalse(view.hasAllocatedRecordingPanel, "Metal scope torn down once recording ends")
+        XCTAssertFalse(view.hasAllocatedRecordingPanel, "recording controls torn down once dictation ends")
+    }
+
+    /// The recording bar is drawn in the keyboard's palette, dark mode included, from the
+    /// moment it appears: a new panel's own default is the light one, whose black bars, ✓ disc
+    /// and ✕ tint vanish into the dark glass.
+    func testTheRecordingBarFollowsDarkMode() throws {
+        for dark in [true, false] {
+            let view = FullKeyboardView(model: KeyboardViewModel(), target: target)
+            view.appearanceOverride = dark
+            view.frame = CGRect(x: 0, y: 0, width: 393, height: 303)
+            view.layoutIfNeeded()
+            view.setRecording(true)
+            let panel = try XCTUnwrap(view.recordingPanel)
+            XCTAssertEqual(panel.palette.isDark, dark)
+            XCTAssertEqual(panel.scope.palette.isDark, dark, "the waveform")
+            view.setRecording(false)
+        }
+        let dark = FullKeyboardPalette(isDark: true), light = FullKeyboardPalette(isDark: false)
+        var alpha: CGFloat = 0
+        dark.dictationCancelFill.getWhite(nil, alpha: &alpha)
+        XCTAssertGreaterThanOrEqual(alpha, 0.16, "✕ stands out from the dark glass as a key does")
+        light.dictationCancelFill.getWhite(nil, alpha: &alpha)
+        XCTAssertEqual(alpha, 0.11, accuracy: 0.001, "light mode stays as it was")
+    }
+
+    func testRecordingExitShowsUndoAfterTheResultIsInserted() {
+        let view = FullKeyboardView(model: KeyboardViewModel(), target: target)
+        view.frame = CGRect(x: 0, y: 0, width: 393, height: 303)
+        view.layoutIfNeeded()
+        view.setRecording(true)
+        XCTAssertEqual(view.debugMotionSample()["strip"], 0)
+
+        let text = "See you tomorrow."
+        target.insertText(text)
+        view.didInsertDictation(text)
+        view.setRecording(false)
+        let strip = view.debugMotionSample()
+        XCTAssertEqual(strip["strip"], 1)
+        XCTAssertEqual(strip["undo"], 1)
+        for slot in 0..<3 {
+            XCTAssertEqual(strip["slot\(slot)X"], -1)
+        }
+        XCTAssertFalse(view.hasAllocatedRecordingPanel)
     }
 
     /// iOS 26 blurs scroll views' edges inside a keyboard; on the emoji panel's 44 pt rows

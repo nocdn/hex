@@ -666,29 +666,51 @@ final class KeyboardLayoutTests: XCTestCase {
     }
 
     /// Apple's bar is its icon's 59 pt cell and three equal cells in the rest; Hex's is its key's
-    /// 59 pt cell at its own end and thirds of the rest (114.33 pt on a 402 pt iPhone), on either
-    /// side.
+    /// 59 pt cell at its own end, the search key's 52 pt one at the other, and thirds of the rest
+    /// (97 pt on a 402 pt iPhone), on either side.
     func testSuggestionSlotsAreThirdsOfTheBarLessTheHexKey() {
         let right = KeyboardLayout(width: 402)
         let slots = right.stripSlotFrames
-        let third = (402 - 59) / 3.0
-        for (x, expected) in zip(slots.map(\.minX), [0, third, 2 * third] as [CGFloat]) { XCTAssertEqual(x, expected, accuracy: 0.001) }
-        XCTAssertEqual(slots[0].maxX, third, accuracy: 0.001)
-        XCTAssertEqual(slots[1].maxX, 2 * third, accuracy: 0.001)
+        let third = (402 - 59 - 52) / 3.0
+        for (x, expected) in zip(slots.map(\.minX), [52, 52 + third, 52 + 2 * third] as [CGFloat]) { XCTAssertEqual(x, expected, accuracy: 0.001) }
+        XCTAssertEqual(slots[0].maxX, 52 + third, accuracy: 0.001)
+        XCTAssertEqual(slots[1].maxX, 52 + 2 * third, accuracy: 0.001)
         XCTAssertEqual(slots[2].maxX, right.stripFrame.maxX, accuracy: 0.001)
         XCTAssertTrue(slots.allSatisfy { $0.minY == right.stripFrame.minY && $0.height == right.stripFrame.height })
 
         let left = KeyboardLayout(width: 402, hexPlacement: .stripLeading)
         let mirrored = left.stripSlotFrames
         XCTAssertEqual(mirrored[0].minX, left.stripFrame.minX, accuracy: 0.001)
-        for (x, expected) in zip(mirrored.map(\.maxX), [59 + third, 59 + 2 * third, 402] as [CGFloat]) { XCTAssertEqual(x, expected, accuracy: 0.001) }
+        for (x, expected) in zip(mirrored.map(\.maxX), [59 + third, 59 + 2 * third, 402 - 52] as [CGFloat]) { XCTAssertEqual(x, expected, accuracy: 0.001) }
 
         for layout in everyPortraitLayout() + landscapeLayouts() + duoLayouts() {
             let frames = layout.stripSlotFrames
-            XCTAssertEqual(frames.first!.minX, layout.stripFrame.minX, accuracy: 0.001, describe(layout))
-            XCTAssertEqual(frames.last!.maxX, layout.stripFrame.maxX, accuracy: 0.001, describe(layout))
+            let search = layout.stripSearchFrame
+            let minX = search.map { layout.hexOnLeading ? layout.stripFrame.minX : $0.maxX } ?? layout.stripFrame.minX
+            let maxX = search.map { layout.hexOnLeading ? $0.minX : layout.stripFrame.maxX } ?? layout.stripFrame.maxX
+            XCTAssertEqual(frames.first!.minX, minX, accuracy: 0.001, describe(layout))
+            XCTAssertEqual(frames.last!.maxX, maxX, accuracy: 0.001, describe(layout))
             XCTAssertTrue(frames.allSatisfy { $0.width > 40 }, describe(layout))
         }
+    }
+
+    /// Raycast's search key: a 52 pt cell at the strip's other end from the Hex key, on either
+    /// side, inside the strip (whose hint still spans it). None with the Hex key in the bottom
+    /// row, before Apple's bar was measured, or on a split keyboard.
+    func testTheSearchKeyTakesTheCellOppositeTheHexKey() throws {
+        let right = KeyboardLayout(width: 402)
+        let search = try XCTUnwrap(right.stripSearchFrame)
+        XCTAssertEqual(search, CGRect(x: 0, y: right.stripFrame.minY, width: 52, height: right.stripFrame.height))
+        XCTAssertTrue(right.stripFrame.contains(search))
+        XCTAssertNil(right.hitTest(CGPoint(x: search.midX, y: search.midY)), "the strip's, not a key")
+
+        let left = KeyboardLayout(width: 402, hexPlacement: .stripLeading)
+        let mirrored = try XCTUnwrap(left.stripSearchFrame)
+        XCTAssertEqual(mirrored.maxX, 402, accuracy: 0.001)
+        XCTAssertEqual(mirrored.width, 52, accuracy: 0.001)
+
+        XCTAssertNil(KeyboardLayout(width: 402, hexPlacement: .rightOfSpace).stripSearchFrame)
+        XCTAssertNil(KeyboardLayout(width: 801, posture: .unfoldedWide, windowInset: 75).stripSearchFrame)
     }
 
     /// Settings › Keyboard › Hex key › Left: the key at the strip's leading edge, the strip
@@ -3567,6 +3589,29 @@ final class FullKeyboardSettingsTests: XCTestCase {
         }
         defaults.set("medium", forKey: "settings.keyboardHapticStrength")
         XCTAssertEqual(settings.hapticStrength, .medium, "a stored Medium stays Medium")
+    }
+
+    /// Delete repeat is Standard, the 360 ms Hex always waited, until a shorter one is chosen,
+    /// in Settings or with `--delete-repeat`.
+    func testDeleteRepeatIsStandardUntilChosen() throws {
+        let suite = "FullKeyboardSettingsTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = FullKeyboardSettings(defaults: defaults)
+
+        XCTAssertEqual(settings.deleteRepeatDelay, .standard)
+        XCTAssertEqual(FullKeyboardSettings(defaults: nil).deleteRepeatDelay, .standard, "without the App Group")
+        XCTAssertEqual(DeleteRepeatDelay.standard.seconds, FullKeyboardEngine.repeatDelay)
+        XCTAssertEqual(DeleteRepeatDelay.allCases.map(\.seconds), [0.36, 0.25, 0.18])
+        for delay in DeleteRepeatDelay.allCases {
+            settings.deleteRepeatDelay = delay
+            XCTAssertEqual(FullKeyboardSettings(defaults: defaults).deleteRepeatDelay, delay)
+        }
+        XCTAssertEqual(defaults.string(forKey: "settings.keyboardDeleteRepeatDelay"), "shorter")
+        settings.applyLaunchArguments(["HEX", FullKeyboardSettings.deleteRepeatLaunchArgument, "short"])
+        XCTAssertEqual(settings.deleteRepeatDelay, .short)
+        settings.applyLaunchArguments(["HEX", FullKeyboardSettings.deleteRepeatLaunchArgument, "soon"])
+        XCTAssertEqual(settings.deleteRepeatDelay, .short, "an unknown value changes nothing")
     }
 
     /// The experiment is off until its switch is turned on, and it keeps its App Group key.

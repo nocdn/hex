@@ -17,8 +17,9 @@ nonisolated struct KeyboardSuggestion: Equatable, Sendable {
         /// Another reading of the word just swiped (Settings › Keyboard › Swipe typing): tapping it
         /// puts it in that word's place.
         case swiped
-        /// What you typed before autocorrect changed it, offered once the cursor is back at the
-        /// end of the corrected words (delete takes only their space): tapping it puts it back.
+        /// What you typed before autocorrect changed it, offered as the middle slot's Undo pill
+        /// right after the space or mark that finished the corrected words, and again once the
+        /// cursor is back at their end (delete takes only their space): tapping it puts it back.
         case revert
     }
 
@@ -355,6 +356,27 @@ final class AutocorrectEngine {
     func revertibleCorrection(before: String?) -> AppliedCorrection? {
         guard let lastCorrection, lastCorrection.isAtEnd(of: before) else { return nil }
         return lastCorrection
+    }
+
+    /// How much text may follow a correction while its undo stays offered: the space or mark
+    /// that finished the word, and a space after a mark (", ", ". ").
+    static let revertibleEndingLimit = 3
+
+    /// The latest autocorrection while the cursor is right after the space or mark that
+    /// finished it ("mank |"), and that ending, so the strip can offer Undo before the next
+    /// word starts, as Raycast's keyboard does. Nil once a letter, digit or line break follows.
+    /// An emoji you picked (no `changes`) is no autocorrection: it offers its word back only
+    /// after delete, as before.
+    func revertibleCorrectionAfterEnding(before: String?) -> (correction: AppliedCorrection, ending: String)? {
+        guard let lastCorrection, !lastCorrection.changes.isEmpty, let before, !before.isEmpty else { return nil }
+        for length in 1...Self.revertibleEndingLimit where before.count > length {
+            let ending = before.suffix(length)
+            guard ending.allSatisfy({ !$0.isLetter && !$0.isNumber && !$0.isNewline }) else { return nil }
+            if lastCorrection.isAtEnd(of: String(before.dropLast(length))) {
+                return (lastCorrection, String(ending))
+            }
+        }
+        return nil
     }
 
     /// Follows the keyboard layout. `available` is `UITextChecker.availableLanguages`.

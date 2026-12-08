@@ -33,6 +33,25 @@ still nothing opens Hex unless Open Hex is tapped. Without Full Access a hold on
 shows the Full Access hint instead of the menu, so the row isn't offered there. The dictation
 bar has no such menu: its styles and languages are trays of chips.
 
+The strip swaps its words as Raycast's keyboard does, in about a tenth of a second: the
+letters the old and new word start with stay and glide across as the word re-centres
+("there" → "theres" fades in only the "s"), and every other letter cross-fades where it
+stands ("ahhh" → "ADHD"). Nothing rises, sinks, scales or trades places, and the capsule
+around a word fades and resizes with it (`SuggestionMorphLabel`, `KeyboardStripSlot`).
+
+The full keyboard's round waveform button stays in place as the suggestion
+strip crossfades to dictation. The dimmed button shows a rotating ring while
+the microphone starts, then turns into Done when audio arrives. Cancel is on
+the opposite end, and the waveform uses the space between the controls to show
+the live voice frequency spectrum (`DictationSpectrumAnalyzer`,
+`DictationWaveformShaper`: 32 log-spaced bands from 130 Hz to 3.5 kHz,
+distributed evenly across the rounded bars so every bar moves with varied
+real-spectrum heights around a slight balanced peak nearer the middle, falling
+back to varied voice-level bands when only scalar loudness is available). While transcribing, Done
+dims again and a pulse crosses the waveform. A result inserted into the field
+crossfades directly to Undo dictation. Reduce Motion keeps the ring and waiting
+waveform still.
+
 ## Auto-start
 
 Settings › Keyboard › Auto-start (`FullKeyboardSettings.dictationBarAutoStart`)
@@ -565,6 +584,17 @@ them as words). An expression is blocked only as the pair ("blow job"), never it
 alone. A word it may not offer, typed in full, is never corrected (as on Android); your own `UILexicon` words
 (Contacts names, text replacements) are always offered.
 
+## Delete repeat (Settings › Keyboard › Delete repeat)
+
+A held Delete deletes once as it goes down, then repeats every 75 ms after a wait: Standard
+360 ms (the default, what Hex always waited), Short 250 ms or Shorter 180 ms
+(`DeleteRepeatDelay`). The first repeat comes at the wait itself. It speeds up to two
+characters a tick at 850 ms and whole words at 1.4 s, both counted from the press, whatever
+the wait. The full keyboard, its emoji panel and the dictation bar all follow it, read as each
+hold begins, so a change in Hex applies at the next one. A shorter wait suits a quick thumb;
+a slow tap may then take two characters. `--delete-repeat standard|short|shorter` sets it at
+launch.
+
 ## Swipe typing (Settings › Keyboard › Swipe typing)
 
 On by default (stored as
@@ -1032,11 +1062,25 @@ and never reach a third-party keyboard. The 17 pt band iOS adds above a third-pa
 keyboard in some fields (Notes, Spotlight, a re-tapped Safari field; on iOS 26 even a plain
 first-focused text view) is an exception Hex doesn't design for: there Hex is 17 pt taller
 than Apple's. Inside the bar Hex draws what Apple's does: the words, SF 17 pt, centred 25 pt
-down; a pending autocorrection in Apple's bubble, its whole cell across and a 38 pt capsule
-from 6 pt down to the bar's bottom; 1 × 24 pt dividers between filled cells, hidden beside the
+down; a pending autocorrection in Apple's bubble, its cell across less 4 pt each side (so its ends
+stay clear of the dividers, here and when a pressed word shows it) and a 38 pt capsule from
+6 pt down to the bar's bottom, with iOS's continuous corners at the largest radius they are
+drawn whole (38 / 2 / 1.529 ≈ 12.4 pt); 1 × 24 pt dividers between filled cells, hidden beside the
 bubble; and the Hex key in a 59 pt cell of its own at its end of the bar, as Apple's writing
 tools icon has at the other (a TestFlight screenshot, iPhone 17 Pro Max, iOS 27.2.1), with a
-divider between it and the word beside it; the three cells share the rest. iOS 18 is
+divider between it and the word beside it. Where Apple's icon sits, a narrower cell holds a
+search key, as on Raycast's keyboard: a white magnifying glass (black in light mode) about
+17 pt across on the words' line, centred as far in from the bar's edge as the Hex mark
+(29.5 pt). Its cell is 52 pt (`KeyboardLayout.stripSearchFrame`), so its divider stands
+about 14 pt past the glass, as the Hex key's is past its disc, and the three cells get the
+room it gives up. It does
+nothing yet, and makes way for the Full Access hint, a notice, and Code from Messages with
+Paste. There is none with the Hex key in the bottom row or on a split keyboard. The three
+cells share the rest. The Hex mark is a 30 pt disc (`DictationStripAppearance.diameter`),
+as are the recording bar's ✕ and ✓. The recording bar takes the keyboard's palette as it
+appears, so in dark mode its waveform and ✓ disc are white and its ✕ sits on a disc as
+light as a key (white at 18%), where light mode's faint tints would vanish into the dark
+glass. iOS 18 is
 unmeasured and keeps the 38 pt strip it had (247, 254 and 266 pt). Apple's keyboard draws other rows before iOS 27 (iOS 26.2 and
 26.5 simulators, iPhone 12, 16, 17 Pro, Air and 17 Pro Max, beside Hex in the same field):
 the same keycaps, but upright its panel is 7 pt taller under the keys on an 844 to 874 pt
@@ -1220,8 +1264,8 @@ and row 3's letters a key and a half, an odd row's middle key on both halves (G 
 in English), a space bar on each half, and nothing in the middle, where a tap types
 nothing. The strip sits over the right half, where Apple's predictions are. The Full
 Access hint runs across the empty band over the other half, so both of its lines read
-whole, and a live dictation's recording bar and words keep a centred column no wider
-than 600 pt (`KeyboardLayout.liveColumn`), ✕ and ✓ at its end. Every layout splits by
+whole. The waveform fills the middle of the recording bar, and the live
+dictation words keep their centered column within 600 pt. Every layout splits by
 the same rule (measured against Apple's English split only; AZERTY, QWERTZ, Russian
 and the rest follow the rule unchecked), and every page (123, #+=). Spatial autocorrect
 reads taps as on the unsplit keyboard (`KeyboardLayout.unsplitX`), so either G is one
@@ -1445,15 +1489,24 @@ are slips, before a slash they may be `usr` and `tmp`. The word after a slash is
 before: not at all. Delete after such a fix takes the slash and offers the word back, as
 after a mark.
 
-## Delete after an autocorrection (full keyboard)
+## Undo after an autocorrection (full keyboard)
 
-As on Apple's keyboard (black box,
-iOS 27.2), delete takes only the space or mark after the corrected words, and the strip's
-left slot offers what you typed, highlighted with an undo arrow (Apple's text view shows
-it in a bubble under the word, which a keyboard can't draw); tapping it puts that back,
-without the space, and turns the fix down for the session. Space keeps the fix. The offer
-comes back whenever the cursor is at the end of the latest autocorrection again, revisions
-("well see" to "we'll see") and joins included. Text replacements offer none, as on Apple's.
+As on Raycast's keyboard, right after the space or mark that applied an autocorrection
+("msnk " → "mank "), the strip's middle slot becomes an Undo pill: the autocorrection's
+capsule, holding a small "Undo ↶" over what you typed, with the next words either side and
+no dividers beside it. The arrow is drawn smaller than "Undo"'s capitals, with short arms,
+and the two lines are placed by their ink: as much room above "Undo"'s capitals as below
+the word's baseline. Tapping it puts back what you typed and keeps the space or mark
+("msnk "), so the next word just follows, and turns the fix down for the session. The next
+letter takes the offer away. A held space (`spacePending`) stays held. An emoji you picked
+is no autocorrection: it offers its word back only after delete.
+
+Delete also works as on Apple's keyboard (black box, iOS 27.2): it takes only the space or
+mark after the corrected words, and the pill then offers what you typed (Apple's text view
+shows it in a bubble under the word, which a keyboard can't draw); tapping it puts that
+back, without the space. Space keeps the fix. The offer comes back whenever the cursor is at
+the end of the latest autocorrection again, revisions ("well see" to "we'll see") and joins
+included. Text replacements offer none, as on Apple's.
 
 ## Key clicks
 
@@ -1467,6 +1520,15 @@ the modifier keys, but the click is the only keyboard sound a keyboard may play,
 gets it. In the iOS 27.2 simulator each press reaches the system click (system sound 1104,
 in the keyboard's log) with Full Access or without, and none with the Sound switch off; on
 an iPhone, Apple's guide says it needs Allow Full Access. Settings › Labs › Steadier key haptics (`experiments.coreHapticsKeyTicks`, off by default) drives key ticks through `CHHapticEngine` instead of `UIImpactFeedbackGenerator`.
+
+Dictation has haptics of its own, in both keyboards (`DictationHaptics`, driven by the
+controller from `KeyboardViewModel.stagePhase`). While the microphone starts (the bar's
+spinner) a medium impact at 0.55 intensity taps about 13 times a second (every 75 ms),
+stopping the moment it records; a start that hangs goes quiet after 5 s. A dictation that
+goes into the field by itself ends on iOS's success notification (`.success`, readied while
+it transcribes); Paste dictation, a tap of the person's own, and an empty transcript don't.
+Both follow Settings › Keyboard › Haptics and need Full Access, as the key ticks do, and the
+recording sessions of Hex and the keyboard allow haptics while recording.
 
 ## Slides from 123, #+= and shift (full keyboard)
 
@@ -1534,7 +1596,14 @@ Hex's panel or search (Apple's emoji keyboard stays a globe press away); the sug
 need neither. The dictation bar has no strip, so Settings shows only Emoji key while the
 full keyboard is off. An emoji key
 right of 123 (after the globe) in text and web search fields, not web address, email or
-ASCII-only ones. It opens a panel in place of the strip and the keys: a row of
+ASCII-only ones. Held (`FullKeyboardEngine.accentHoldDelay`, as a letter for its accents),
+it opens your recent emoji in the accents' callout (`AccentMenu.buildRecentEmoji`): up to
+sixteen in two rows of eight, the one you used last over the key and selected, the rest of
+its row running toward the keyboard's middle and the next eight above, each in your skin
+tone, topped up with the panel's common ones while you have used fewer
+(`EmojiUsageStore.recent`, by last use). Slide to one and let go to type it (counted as
+used); let go in place for the one used last. Not while you search emoji. A tap opens a
+panel in place of the strip and the keys: a row of
 emoji for the text before the cursor, then a grid that scrolls sideways through
 Frequently used (eight columns: your emoji, then common ones) and the eight
 categories, at the system emoji keyboard's 46 pt pitch, with ABC, the categories and
@@ -1576,7 +1645,7 @@ takes the place of what you typed, a revert, the word space will put in, or your
 words, and isn't offered while space would put in another word, for a swiped word, or in a
 password, one-time code, username, email address or web address field, a secure one or
 one with autocorrect off (`FullKeyboardView.withTypedWordEmoji`). A tap types it with a
-space in the word's place ("smile" → "😊 "); Delete then takes the space and the left slot
+space in the word's place ("smile" → "😊 "); Delete then takes the space and the Undo pill
 offers the word back, as after an autocorrection, and Learn how I type records nothing
 (`FullKeyboardEngine.acceptEmoji`). Testers describe Apple's keyboard doing this on an
 iPhone; in the iOS 26.5 and 27.2 simulators it offers no emoji for "smile", "pizza" or
@@ -1596,7 +1665,7 @@ emoji font draws them. Nothing leaves the iPhone.
 
 ## GPU Dot Scope (`HEXShared/DotScope.swift`, `DotScopeShader.metal`)
 
-Both `HEXMobile` and `HEXKeyboard` render Hex's desktop menu-bar braided
+The app and the keyboard's dictation-bar mode render Hex's desktop menu-bar braided
 oscilloscope (`src/rune_hud/dot_scope.rs`, `src/rune_hud.wgsl`) at native display
 refresh via `CAMetalLayer` + `CADisplayLink`, pausing at 0% CPU/GPU once
 settled in idle. The keyboard extension mounts it only while a capture or

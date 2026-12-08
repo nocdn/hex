@@ -1,17 +1,19 @@
 import UIKit
 
-/// Delete after an autocorrection, as on Apple's keyboard (black box, iOS 27.2): delete takes
-/// only the space or mark after the corrected words, and Apple's text view then shows what you
-/// typed in a bubble with an undo arrow. A keyboard can't draw in the text, so the strip's left
-/// slot offers it instead, highlighted with the same arrow (`KeyboardSuggestion.Kind.revert`);
-/// tapping it puts back what you typed, without the space, and space after that keeps it. For a
-/// retroactive `t-1` repair, both 1-tap Backspace and the strip's revert pill immediately restore
-/// `w_{t-1}` while preserving `w_t` and suppressing re-flipping in the current session.
+/// Undo for an autocorrection, in the strip's middle slot as an "Undo" pill over what you typed
+/// (`KeyboardSuggestion.Kind.revert`, drawn by `KeyboardStripSlot`), as Raycast's keyboard
+/// offers it: right after the space or mark that finished the corrected word, until the next
+/// word starts. Tapping it puts back what you typed and keeps that space or mark. Delete after
+/// an autocorrection also takes only the space or mark after it, as Apple's keyboard does
+/// (black box, iOS 27.2), and the pill then puts back what you typed without it; space after
+/// that keeps it. For a retroactive `t-1` repair, both 1-tap Backspace and the strip's revert
+/// pill immediately restore `w_{t-1}` while preserving `w_t` and suppressing re-flipping in
+/// the current session.
 @MainActor
 extension FullKeyboardEngine {
-    /// `suggestions` with the revert in the left slot, in place of the word as it reads (which
-    /// space keeps anyway), while the cursor is right after the latest autocorrection or
-    /// retroactive `t-1` repair.
+    /// `suggestions` with the revert first (the strip draws it in the middle slot), in place of
+    /// the word as it reads, while the cursor is right after the latest autocorrection, or the
+    /// space or mark that finished it, or a retroactive `t-1` repair.
     func offeringRevert(_ suggestions: [KeyboardSuggestion]) -> [KeyboardSuggestion] {
         if let live = activeRetroactiveUndo {
             let revert = KeyboardSuggestion(displayText: live.restoredPlain, replacement: live.restoredPlain, kind: .revert)
@@ -20,7 +22,7 @@ extension FullKeyboardEngine {
             }
             return [revert] + others.prefix(2)
         }
-        if !spacePending, let correction = autocorrect.revertibleCorrection(before: typingContext) {
+        if let correction = revertibleCorrection?.correction {
             let revert = KeyboardSuggestion(displayText: correction.original, replacement: correction.original, kind: .revert)
             let others = suggestions.filter {
                 $0.kind != .keepLiteral && $0.replacement.caseInsensitiveCompare(correction.original) != .orderedSame
@@ -37,32 +39,47 @@ extension FullKeyboardEngine {
         return suggestions
     }
 
-    /// The strip's revert: what you typed back in place of the latest autocorrection, without
-    /// the space or mark delete took, as Apple's bubble puts it back; space then keeps it.
+    /// The autocorrection the strip can undo now, and the text after it that the undo keeps:
+    /// right after the corrected word (delete took the space, or the space is held), nothing;
+    /// right after the space or mark that finished it ("mank |"), that ending.
+    var revertibleCorrection: (correction: AutocorrectEngine.AppliedCorrection, ending: String)? {
+        if let correction = autocorrect.revertibleCorrection(before: typingContext) {
+            return (correction, "")
+        }
+        return autocorrect.revertibleCorrectionAfterEnding(before: typingContext)
+    }
+
+    /// The strip's revert: what you typed back in place of the latest autocorrection. Right
+    /// after the space or mark that finished the word it keeps that ending ("mank " reads
+    /// "msnk "), so the next word follows as before; after delete it comes back without it, as
+    /// Apple's bubble puts it back, and space then keeps it. A held space stays held.
     /// For a live retroactive `t-1` repair, restores `w_{t-1}` while keeping `w_t` intact.
     func revertCorrection() {
         if undoRetroactiveRepairIfNeeded(fromStrip: true) {
             return
         }
         let before = typingContext
-        guard let correction = autocorrect.revertibleCorrection(before: before) else {
+        let heldSpace = spacePending
+        guard let offer = revertibleCorrection else {
             return refreshSuggestions()
         }
+        let (correction, ending) = offer
         retroactiveRepair.clearTransient()
         autocorrect.forgetCorrection()
         typingLog?.edit("autocorrect_undo", [
-            TypingLogField("deleted", .string(correction.corrected)),
-            TypingLogField("inserted", .string(correction.original)),
+            TypingLogField("deleted", .string(correction.corrected + ending)),
+            TypingLogField("inserted", .string(correction.original + ending)),
             TypingLogField("src", .string("strip")),
         ])
-        let prefix = before.map { String($0.dropLast(correction.corrected.count)) }
-        let rendered = smartened(correction.original, after: .some(prefix?.last))
+        let replaced = correction.corrected.count + ending.count
+        let prefix = before.map { String($0.dropLast(replaced)) }
+        let rendered = smartened(correction.original, after: .some(prefix?.last)) + ending
         rememberTypingContext(before: prefix, inserted: rendered)
         tokenTaps.removeAll()
         finishedWord = nil
         adaptiveLearning?.undone(original: correction.original)
         withOwnEdit {
-            for _ in 0..<correction.corrected.count {
+            for _ in 0..<replaced {
                 target.deleteBackward()
             }
             target.insertText(rendered)
@@ -77,6 +94,8 @@ extension FullKeyboardEngine {
         }
         lastSpaceAt = nil
         didEdit()
+        // The space was held, not typed: hold it again, so the next word still gets it.
+        if heldSpace, ending.isEmpty { holdSpaceAfterWord() }
         typingLog?.context("revert")
     }
 }

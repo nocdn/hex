@@ -236,7 +236,7 @@ private struct RepeatDeleteKey: View {
                         isPressing = true
                         onDelete()
                         repeatTask = Task { @MainActor in
-                            try? await Task.sleep(for: .milliseconds(360))
+                            try? await Task.sleep(for: .seconds(DeleteRepeatDelay.chosen.seconds))
                             while !Task.isCancelled {
                                 onDelete()
                                 try? await Task.sleep(for: .milliseconds(75))

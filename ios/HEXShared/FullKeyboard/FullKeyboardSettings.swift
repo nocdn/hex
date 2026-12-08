@@ -8,6 +8,26 @@ nonisolated enum KeyHapticStrength: String, CaseIterable, Sendable {
     case strong
 }
 
+/// Settings › Keyboard › Delete repeat: how long Delete is held before it starts repeating,
+/// on the full keyboard, its emoji panel and the dictation bar. Standard is the 360 ms Hex
+/// always waited; the shorter ones suit a quick thumb, at the risk that a slow tap takes two.
+nonisolated enum DeleteRepeatDelay: String, CaseIterable, Sendable {
+    case standard
+    case short
+    case shorter
+
+    var seconds: TimeInterval {
+        switch self {
+        case .standard: 0.36
+        case .short: 0.25
+        case .shorter: 0.18
+        }
+    }
+
+    /// What Settings chose, read as each hold starts, so a change in Hex applies at the next one.
+    @MainActor static var chosen: DeleteRepeatDelay { FullKeyboardSettings().deleteRepeatDelay }
+}
+
 /// Settings › Keyboard › Auto-start, while the dictation bar is chosen: whether the bar starts
 /// dictating by itself as it shows, so Dictate needs no tap.
 nonisolated enum DictationBarAutoStart: String, CaseIterable, Sendable {
@@ -77,6 +97,8 @@ struct FullKeyboardSettings {
     /// Simulator scenes pass `--experiment-smart-context` for Settings › Labs ›
     /// Smart context autocorrect.
     static let smartContextLaunchArgument = "--experiment-smart-context"
+    /// `--delete-repeat standard|short|shorter` for Settings › Keyboard › Delete repeat.
+    static let deleteRepeatLaunchArgument = "--delete-repeat"
 
     private enum Key {
         static let fullKeyboard = "experiments.fullKeyboard"
@@ -87,6 +109,7 @@ struct FullKeyboardSettings {
         static let koreanKeyboard = KoreanKeyboardExperiment.key
         static let keyPopups = "settings.keyboardKeyPopups"
         static let animateSuggestions = "settings.keyboardAnimateSuggestions"
+        static let deleteRepeatDelay = "settings.keyboardDeleteRepeatDelay"
         static let haptics = "settings.keyboardHaptics"
         static let hapticStrength = "settings.keyboardHapticStrength"
         static let suggestSwearWords = "settings.keyboardSuggestSwearWords"
@@ -210,12 +233,19 @@ struct FullKeyboardSettings {
         nonmutating set { defaults?.set(newValue, forKey: Key.keyPopups) }
     }
 
-    /// Settings › Keyboard › Animate suggestions: the strip's words spring into place as they
-    /// change. On by default; off, they fade instead, as under Reduce Motion
-    /// (`StripMotion.reduced`).
+    /// Settings › Keyboard › Animate suggestions: the strip's words morph as they change,
+    /// shared first letters gliding across and the rest cross-fading in place. On by
+    /// default; off, whole words fade instead, as under Reduce Motion (`StripMotion.reduced`).
     var animateSuggestions: Bool {
         get { defaults?.object(forKey: Key.animateSuggestions) as? Bool ?? true }
         nonmutating set { defaults?.set(newValue, forKey: Key.animateSuggestions) }
+    }
+
+    /// Settings › Keyboard › Delete repeat: how soon a held Delete repeats. Standard (360 ms)
+    /// until you choose another.
+    var deleteRepeatDelay: DeleteRepeatDelay {
+        get { defaults?.string(forKey: Key.deleteRepeatDelay).flatMap(DeleteRepeatDelay.init(rawValue:)) ?? .standard }
+        nonmutating set { defaults?.set(newValue.rawValue, forKey: Key.deleteRepeatDelay) }
     }
 
     /// A light tap under your finger for each key press. On by default.
@@ -482,7 +512,8 @@ struct FullKeyboardSettings {
     /// `--experiment-dvorak-punctuation` for the Dvorak punctuation keys,
     /// `--experiment-comma-period-keys` for the comma and period keys,
     /// `--experiment-quick-accents` for the quick accents, and
-    /// `--experiment-smart-context` for Smart context autocorrect.
+    /// `--experiment-smart-context` for Smart context autocorrect, and
+    /// `--delete-repeat standard|short|shorter` for how soon a held Delete repeats.
     func applyLaunchArguments(_ arguments: [String] = ProcessInfo.processInfo.arguments) {
         if arguments.contains(Self.launchArgument) {
             isEnabled = true
@@ -545,6 +576,10 @@ struct FullKeyboardSettings {
             case "off": numberRow = false
             default: break
             }
+        }
+        if let index = arguments.firstIndex(of: Self.deleteRepeatLaunchArgument), index + 1 < arguments.count,
+           let delay = DeleteRepeatDelay(rawValue: arguments[index + 1]) {
+            deleteRepeatDelay = delay
         }
         if let index = arguments.firstIndex(of: Self.joinUnfoldedKeyboardLaunchArgument), index + 1 < arguments.count {
             switch arguments[index + 1] {

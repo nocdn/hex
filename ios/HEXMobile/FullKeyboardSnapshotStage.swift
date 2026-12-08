@@ -498,6 +498,7 @@ private struct FullKeyboardFixture: UIViewRepresentable {
                 // The bar's own transitions, set on the strip directly: words
                 // appearing, changing and leaving, an autocorrection's bubble, an emoji, a revert,
                 // Undo dictation in and out, and fast typing retargeting a word mid-swap.
+                view.keyboardDidAppear()
                 let slow = MotionDebug.slow
                 if slow > 1 { view.window?.layer.speed = Float(1 / slow) }
                 if MotionDebug.tracing { MotionTrace.shared.start(view) }
@@ -527,6 +528,7 @@ private struct FullKeyboardFixture: UIViewRepresentable {
                 // Rest, then a recording on the demo voice (speech, pause, speech). `sequence`
                 // ends with ✓: transcribing, the text lands, the suggestions come back;
                 // `cancel-sequence` ends with ✕. `--motion-slow 4` plays all of it at a quarter.
+                view.keyboardDidAppear()
                 let slow = MotionDebug.slow
                 if slow > 1 { view.window?.layer.speed = Float(1 / slow) }
                 if MotionDebug.tracing { MotionTrace.shared.start(view) }
@@ -538,6 +540,15 @@ private struct FullKeyboardFixture: UIViewRepresentable {
                 at(-0.15) { view.debugPressHexKey(true) }
                 at(0) {
                     view.debugPressHexKey(false)
+                    MotionTrace.shared.mark("starting")
+                    model.configureFixture(
+                        snapshot: KeyboardSnapshot(
+                            state: .starting, heartbeat: now, expiresAt: now + 15 * 60, jobID: "snap-job"
+                        ),
+                        now: now
+                    )
+                }
+                at(0.64) {
                     MotionTrace.shared.mark("record")
                     model.configureFixture(
                         snapshot: KeyboardSnapshot(

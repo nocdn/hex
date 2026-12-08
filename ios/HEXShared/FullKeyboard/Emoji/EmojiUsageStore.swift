@@ -56,6 +56,14 @@ final class EmojiUsageStore {
         return scored.map { ($0.0, Float($0.1 / top)) }
     }
 
+    /// Your emoji, the one you used last first (the held emoji key's callout).
+    func recent(limit: Int) -> [String] {
+        usage.compactMap { base, stored in stored.count == 2 ? (base, stored[1]) : nil }
+            .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0 < $1.0 }
+            .prefix(limit)
+            .map(\.0)
+    }
+
     /// 0 for the default yellow, else 1 (light) to 5 (dark).
     func tone(for base: String) -> Int {
         tones[base] ?? 0

@@ -30,6 +30,8 @@ final class KeyboardKeyPlaneView: UIView {
     private var nextTouchID = 0
     private var deleteTimer: Timer?
     private var deleteStartedAt: TimeInterval = 0
+    /// The held Delete's wait before it repeats, as Settings had it when the press began.
+    private var deleteRepeatDelay = FullKeyboardEngine.repeatDelay
     /// Hold delete and slide left to delete word by word (`DeleteWordSwipe`).
     private(set) var deleteSwipe: DeleteWordSwipe?
     /// Each held key's pending hold: a letter's accents, or the space bar's trackpad.
@@ -705,6 +707,8 @@ final class KeyboardKeyPlaneView: UIView {
                 deleteSwipe = DeleteWordSwipe(engine: engine, touchID: id, startX: sample.point.x)
             }
             if case .character = kind { armAccentTimer(for: id) }
+            // Held, the emoji key offers your recent emoji, as a held letter its accents.
+            if kind == .emoji { armAccentTimer(for: id) }
             if kind == .space { armTrackpadHold(for: id) }
         }
         swipe?.began(id: id, at: sample.point, time: sample.timestamp)
@@ -768,7 +772,7 @@ final class KeyboardKeyPlaneView: UIView {
         guard let touch = engine.touches[id], !touch.isTrackpad else { return nil }
         switch touch.key.kind {
         case .delete:
-            let repeated = CACurrentMediaTime() - deleteStartedAt >= FullKeyboardEngine.repeatDelay
+            let repeated = CACurrentMediaTime() - deleteStartedAt >= deleteRepeatDelay
             return repeated || deleteSwipe?.touchID == id && deleteSwipe?.isActive == true ? nil : .delete
         case .space, .returnKey, .globe, .emoji, .dismiss:
             return touch.key.kind
@@ -944,11 +948,13 @@ final class KeyboardKeyPlaneView: UIView {
     private func startDeleteRepeat() {
         stopDeleteRepeat()
         deleteStartedAt = CACurrentMediaTime()
-        let timer = Timer(timeInterval: FullKeyboardEngine.repeatInterval, repeats: true) { [weak self] _ in
+        let delay = DeleteRepeatDelay.chosen.seconds
+        deleteRepeatDelay = delay
+        // The first repeat comes at the delay itself, then one each `repeatInterval`.
+        let timer = Timer(fire: Date(timeIntervalSinceNow: delay), interval: FullKeyboardEngine.repeatInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                let held = CACurrentMediaTime() - self.deleteStartedAt
-                guard held >= FullKeyboardEngine.repeatDelay else { return }
+                let held = max(delay, CACurrentMediaTime() - self.deleteStartedAt)
                 self.engine.repeatDelete(heldFor: held)
                 self.onKeyDown?(.delete)
             }

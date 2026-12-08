@@ -1296,14 +1296,19 @@ final class KeyboardBridgeTests: XCTestCase {
         show(starting, at: t0 + KeyboardSnapshot.orphanedJobTimeout + 1)
         XCTAssertEqual(model.stagePhase, .idle)
 
-        // Recording panel keeps spinner in Done's spot while starting, then shows checkmark when live.
+        // The mic carries the startup ring, the enabled checkmark, then the disabled checkmark.
         let panel = HexKeyRecordingPanel(loudness: { -62 })
-        panel.update(phase: .starting, style: .polished)
+        panel.update(phase: .starting)
         XCTAssertEqual(panel.scope.phase, .starting)
         XCTAssertEqual(panel.debugMotionSample()["doneSymbol"], 0)
-        panel.update(phase: .recording, style: .polished)
+        XCTAssertEqual((panel.subviews.first { $0.accessibilityLabel == "Starting microphone" } as? UIControl)?.isEnabled, false)
+        panel.update(phase: .recording)
         XCTAssertEqual(panel.scope.phase, .recording)
         XCTAssertEqual(panel.debugMotionSample()["doneSymbol"], 1)
+        XCTAssertEqual((panel.subviews.first { $0.accessibilityLabel == "Done" } as? UIControl)?.isEnabled, true)
+        panel.update(phase: .processing)
+        XCTAssertEqual(panel.scope.phase, .processing)
+        XCTAssertEqual((panel.subviews.first { $0.accessibilityLabel == "Transcribing" } as? UIControl)?.isEnabled, false)
         panel.tearDown()
     }
 
