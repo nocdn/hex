@@ -187,7 +187,8 @@ extension FullKeyboardView {
         let entries = EmojiShortcode.matches(
             token: token,
             library: library,
-            usage: emojiUsageScores(usage, library: library)
+            usage: emojiUsageScores(usage, library: library),
+            limit: EmojiShortcode.stripLimit
         )
         guard !entries.isEmpty else { return nil }
         // The same kind as the finished word's emoji: both are an emoji in a slot, and a tap
@@ -211,7 +212,8 @@ extension FullKeyboardView {
         let matches = EmojiShortcode.matches(
             token: token,
             library: library,
-            usage: emojiUsageScores(usage, library: library)
+            usage: emojiUsageScores(usage, library: library),
+            limit: EmojiShortcode.stripLimit
         )
         guard matches.contains(entry) else { return false }
         // A host still reporting the text from before the token caught up: the replacement
@@ -370,7 +372,8 @@ extension FullKeyboardView {
         guard let before, before.hasSuffix(" "), !before.hasSuffix("  ") else { return [] }
         guard let library = loadEmojiLibrary() else { return [] }
         let usage = currentEmojiUsage
-        return EmojiSuggester.forFinishedWord(before, library: library).map { entry in
+        let scores = emojiUsageScores(usage, library: library)
+        return EmojiSuggester.forFinishedWord(before, library: library, usage: scores).map { entry in
             let item = library.entries[entry]
             let tone = item.hasTones ? usage.tone(for: item.emoji) : 0
             let emoji = tone > 0 ? item.tones[tone - 1] : item.emoji
@@ -408,14 +411,38 @@ extension FullKeyboardView {
     func withTypedWordEmoji(_ suggestions: [KeyboardSuggestion]) -> [KeyboardSuggestion]? {
         guard showsEmojiSuggestions, emojiPanel == nil, !routedTarget.isSearching, allowsEmojiShortcodes,
               !suggestions.contains(where: { $0.kind == .swiped }),
-              let token = AutocorrectEngine.currentToken(in: engine.typingContext ?? engine.textBefore),
+              let before = engine.typingContext ?? engine.textBefore,
+              let token = AutocorrectEngine.currentToken(in: before),
               token.count >= 2, token.allSatisfy(\.isLetter),
               !(engine.target.documentContextAfterInput?.first.map { $0.isLetter || $0.isNumber } ?? false),
               !suggestions.contains(where: { $0.willAutoReplace && $0.replacement.caseInsensitiveCompare(token) != .orderedSame }),
-              let library = loadEmojiLibrary(),
-              let entry = EmojiSuggester.forWord(EmojiText.fold(token), library: library, limit: 1).first else { return nil }
-        let emoji = emojiText(entry, library: library, usage: currentEmojiUsage)
-        let chip = KeyboardSuggestion(displayText: emoji, replacement: emoji, kind: .emoji)
+              let library = loadEmojiLibrary() else { return nil }
+        let usage = currentEmojiUsage
+        let scores = emojiUsageScores(usage, library: library)
+        let match: (entry: Int, replacedText: String?)? = {
+            if let pair = EmojiSuggester.trailingPhraseSpan(in: before),
+               let entry = EmojiSuggester.forPhrase(
+                   first: pair.first,
+                   second: pair.second,
+                   library: library,
+                   usage: scores,
+                   limit: 1
+               ).first {
+                return (entry, pair.span)
+            }
+            if let entry = EmojiSuggester.forWord(
+                EmojiText.fold(token),
+                library: library,
+                usage: scores,
+                limit: 1
+            ).first {
+                return (entry, nil)
+            }
+            return nil
+        }()
+        guard let match else { return nil }
+        let emoji = emojiText(match.entry, library: library, usage: usage)
+        let chip = KeyboardSuggestion(displayText: emoji, replacement: emoji, kind: .emoji, replacedText: match.replacedText)
         var strip = suggestions
         if strip.count < 3 { return strip + [chip] }
         let autocorrect = engine.autocorrect

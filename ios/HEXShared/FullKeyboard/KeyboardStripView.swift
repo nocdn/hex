@@ -89,9 +89,12 @@ final class KeyboardStripView: UIView {
         }
     }
 
+    private static let defaultSlotCount = 3
+    static let maxSlotCount = 5
+
     private let statusLabel = UILabel()
     private let undoChip = UIButton(type: .custom)
-    private let slotButtons: [KeyboardStripSlot] = [KeyboardStripSlot(), KeyboardStripSlot(), KeyboardStripSlot()]
+    private var slotButtons: [KeyboardStripSlot] = [KeyboardStripSlot(), KeyboardStripSlot(), KeyboardStripSlot()]
     private let searchKey = StripSearchKey()
     private var currentSuggestions: [KeyboardSuggestion] = []
     private var awaitingSuggestions = false
@@ -141,8 +144,9 @@ final class KeyboardStripView: UIView {
     }()
     private let clipboardHistoryButton = UIButton(type: .custom)
     private let nextKeyboardChip = UIButton(type: .custom)
-    /// Between slots 0 and 1, slots 1 and 2, beside the Hex key, and beside the search key.
-    private let dividers: [CALayer] = [CALayer(), CALayer(), CALayer(), CALayer()]
+    /// Between slots 0|1, 1|2, beside the Hex key (index 2), beside the search key (index 3),
+    /// and extra inter-slot dividers (indices 4, 5) while expanded to 4–5 emoji slots.
+    private var dividers: [CALayer] = [CALayer(), CALayer(), CALayer(), CALayer()]
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -335,13 +339,16 @@ final class KeyboardStripView: UIView {
         // strip); the strip being shown for the first time just draws them.
         let animated = animates
         if showsHint || showsUndo || showsClipboard {
+            setActiveSlotCount(Self.defaultSlotCount)
             show(statusLabel, false)
             slotButtons.forEach { $0.configure(with: nil, palette: palette, animated: animated) }
         } else if let statusText, suggestions.isEmpty {
+            setActiveSlotCount(Self.defaultSlotCount)
             statusLabel.text = statusText
             show(statusLabel, true)
             slotButtons.forEach { $0.configure(with: nil, palette: palette, animated: animated) }
         } else {
+            setActiveSlotCount(suggestions.count)
             show(statusLabel, false)
             let slots = Self.slots(for: suggestions)
             let retainPending = awaitingSuggestions && animated && suggestions.first?.kind == .keepLiteral
@@ -356,6 +363,49 @@ final class KeyboardStripView: UIView {
         }
         setNeedsLayout()
         updateDividers(animated: animated)
+    }
+
+    /// Grows the strip to 4 or 5 equal slots for expanded colon emoji suggestions, and shrinks
+    /// back to the standard 3 slots otherwise so normal typing keeps its exact 3-slot hierarchy.
+    private func setActiveSlotCount(_ desired: Int) {
+        let target = min(Self.maxSlotCount, max(Self.defaultSlotCount, desired))
+        guard target != slotButtons.count else { return }
+        while slotButtons.count < target {
+            let idx = slotButtons.count
+            let button = KeyboardStripSlot()
+            button.tag = idx
+            button.inSystemPlatter = inSystemPlatter
+            button.textCenterY = textCenterY
+            button.chipHeight = chipHeight
+            button.fillsCell = appleBar
+            button.pillInset = pillInset
+            button.applyPalette(palette)
+            button.addTarget(self, action: #selector(handleSlotTap(_:)), for: .touchUpInside)
+            button.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(handleSlotHold(_:))))
+            insertSubview(button, belowSubview: searchKey)
+            slotButtons.append(button)
+        }
+        while slotButtons.count > target {
+            let removed = slotButtons.removeLast()
+            removed.configure(with: nil, palette: palette, animated: false)
+            removed.removeFromSuperview()
+        }
+        let targetDividers = target + 1
+        while dividers.count < targetDividers {
+            let divider = CALayer()
+            divider.opacity = 0
+            layer.addSublayer(divider)
+            dividers.append(divider)
+        }
+        while dividers.count > targetDividers {
+            dividers.removeLast().removeFromSuperlayer()
+        }
+        if bounds.width > 0 {
+            let frames = currentSlotFrames
+            for (idx, button) in slotButtons.enumerated() where idx < frames.count {
+                button.frame = frames[idx]
+            }
+        }
     }
 
     /// Shows or hides a chip in place, on the same frame the words roll out or in: it grows
@@ -399,7 +449,7 @@ final class KeyboardStripView: UIView {
     static func slots(for suggestions: [KeyboardSuggestion]) -> [Int] {
         if suggestions.first?.kind == .revert { return Array([1, 0, 2].prefix(suggestions.count)) }
         if suggestions.count == 1, ![.keepLiteral, .secondary].contains(suggestions[0].kind) { return [1] }
-        return Array(suggestions.indices.prefix(3))
+        return Array(suggestions.indices.prefix(Self.maxSlotCount))
     }
 
     /// Clipboard chips replace the empty strip; suggestions and status win.
@@ -622,18 +672,29 @@ final class KeyboardStripView: UIView {
     }
 
     private var currentSlotFrames: [CGRect] {
-        if let slotFrames, slotFrames.count == 3 { return slotFrames }
-        let slotW = bounds.width / 3
-        return (0..<3).map { CGRect(x: CGFloat($0) * slotW, y: 0, width: slotW, height: bounds.height) }
+        let base: [CGRect]
+        if let slotFrames, slotFrames.count == 3 {
+            base = slotFrames
+        } else {
+            let slotW = bounds.width / 3
+            base = (0..<3).map { CGRect(x: CGFloat($0) * slotW, y: 0, width: slotW, height: bounds.height) }
+        }
+        let count = max(Self.defaultSlotCount, slotButtons.count)
+        guard count > Self.defaultSlotCount, let first = base.first, let last = base.last else { return base }
+        let totalW = max(0, last.maxX - first.minX)
+        let slotW = totalW / CGFloat(count)
+        return (0..<count).map { index in
+            CGRect(x: first.minX + CGFloat(index) * slotW, y: first.minY, width: slotW, height: first.height)
+        }
     }
 
     /// Apple's dividers: 1 pt wide, ending on the slot boundary, centred on the words' line, no
     /// taller than a chip (24 pt where there's room), and only between two filled slots (nothing
     /// to show, no dividers, as Apple's bar in a field it offers nothing for). Apple's bar hides
-    /// both beside its bubble, and both beside the Undo pill. The third stands beside the Hex
-    /// key and the last, mirroring it, beside the search key.
+    /// both beside its bubble, and both beside the Undo pill. Index 2 stands beside the Hex key,
+    /// index 3 beside the search key, and indices 4–5 stand between expanded emoji slots 2|3 and 3|4.
     private var dividerFrames: [CGRect?] {
-        let none: [CGRect?] = [nil, nil, nil, nil]
+        let none = Array<CGRect?>(repeating: nil, count: dividers.count)
         guard !showsUndo, !showsClipboard, !showsFullAccessHint, notice == nil, statusText == nil || !currentSuggestions.isEmpty,
               bounds.width > 60 else { return none }
         let revertSlot = slotButtons.firstIndex { $0.suggestion?.kind == .revert }
@@ -644,17 +705,23 @@ final class KeyboardStripView: UIView {
             slotButtons[$0].suggestion?.willAutoReplace == true || slotButtons[$0].suggestion?.kind == .revert
         }) : []
         var frames = none
-        for (index, slot) in currentSlotFrames.prefix(2).enumerated()
-        where slot.maxX < bounds.width - 1 && filled.contains(index) && filled.contains(index + 1)
-            && revertSlot != index && revertSlot != index + 1
-            && !bubbled.contains(index) && !bubbled.contains(index + 1) {
-            frames[index] = CGRect(x: slot.maxX - 1, y: y, width: 1, height: lineH)
+        let slots = currentSlotFrames
+        for index in 0..<max(0, slots.count - 1) {
+            let dividerIndex = index < 2 ? index : index + 2
+            guard dividerIndex < frames.count else { continue }
+            let slot = slots[index]
+            if slot.maxX < bounds.width - 1 && filled.contains(index) && filled.contains(index + 1)
+                && revertSlot != index && revertSlot != index + 1
+                && !bubbled.contains(index) && !bubbled.contains(index + 1) {
+                frames[dividerIndex] = CGRect(x: slot.maxX - 1, y: y, width: 1, height: lineH)
+            }
         }
-        let besideHex = hexOnLeading ? 0 : 2
+        let lastSlot = max(0, slotButtons.count - 1)
+        let besideHex = hexOnLeading ? 0 : lastSlot
         if dividerBesideHex, filled.contains(besideHex), !bubbled.contains(besideHex) {
             frames[2] = CGRect(x: hexOnLeading ? 0 : bounds.width - 1, y: y, width: 1, height: lineH)
         }
-        let besideSearch = hexOnLeading ? 2 : 0
+        let besideSearch = hexOnLeading ? lastSlot : 0
         if showsSearch, let searchFrame, filled.contains(besideSearch), !bubbled.contains(besideSearch) {
             frames[3] = CGRect(x: hexOnLeading ? searchFrame.minX - 1 : searchFrame.maxX, y: y, width: 1, height: lineH)
         }

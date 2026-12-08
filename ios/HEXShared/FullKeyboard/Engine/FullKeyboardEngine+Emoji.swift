@@ -10,27 +10,34 @@ extension FullKeyboardEngine {
     /// (`offeringRevert`). Learn how I type learns nothing from it, neither a typing fix nor
     /// the taps (`TypingJournal`, `AdaptiveTouch`).
     func acceptEmoji(_ suggestion: KeyboardSuggestion) {
-        let token = AutocorrectEngine.currentToken(in: typingContext)
+        let context = typingContext ?? textBefore
+        let replaced: String? = {
+            if let span = suggestion.replacedText, !span.isEmpty,
+               let context, context.hasSuffix(span) {
+                return span
+            }
+            return AutocorrectEngine.currentToken(in: typingContext)
+        }()
         typingLog?.edit("suggestion", [
             TypingLogField("slot", suggestions.firstIndex(of: suggestion).map { .int($0) } ?? .null),
             TypingLogField("text", .string(suggestion.displayText)),
-            TypingLogField("deleted", .string(token ?? "")),
+            TypingLogField("deleted", .string(replaced ?? "")),
             TypingLogField("inserted", .string(suggestion.replacement + " ")),
             TypingLogField("candidates", TypingLogger.candidates(suggestions)),
         ])
         journal?.didFinish(word: nil)
         adaptiveTouch?.forget()
-        if let token {
-            rememberShadowDelete(before: typingContext, count: token.count)
+        if let replaced {
+            rememberShadowDelete(before: typingContext, count: replaced.count)
             withOwnEdit {
-                for _ in 0..<token.count {
+                for _ in 0..<replaced.count {
                     target.deleteBackward()
                 }
             }
         }
         insertPicked(suggestion.replacement)
-        if let token {
-            recordCorrection(original: token, corrected: suggestion.replacement, ending: " ", changes: [])
+        if let replaced {
+            recordCorrection(original: replaced, corrected: suggestion.replacement, ending: " ", changes: [])
         }
     }
 }

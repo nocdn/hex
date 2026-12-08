@@ -26,6 +26,17 @@ nonisolated struct KeyboardSuggestion: Equatable, Sendable {
     let displayText: String
     let replacement: String
     let kind: Kind
+    /// When set on an `.emoji` suggestion matched from a multi-word phrase (e.g. `"cry laugh"` or
+    /// `"thumbs up"`), tapping the chip replaces this exact trailing text span instead of only the
+    /// final token.
+    let replacedText: String?
+
+    init(displayText: String, replacement: String, kind: Kind, replacedText: String? = nil) {
+        self.displayText = displayText
+        self.replacement = replacement
+        self.kind = kind
+        self.replacedText = replacedText
+    }
 
     var willAutoReplace: Bool {
         if case .primary(let auto) = kind { return auto }

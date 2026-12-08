@@ -457,6 +457,106 @@ nonisolated final class EmojiLibrary: @unchecked Sendable {
         scored.sort { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0 < $1.0 }
         return scored.prefix(limit).map(\.0)
     }
+
+    /// Finds emoji whose name or keywords contain whole-word matches for BOTH `firstForms` and
+    /// `secondForms` (as two distinct words). Only returns results when the match is specific
+    /// enough to name a small set of emoji families, preventing generic prose false positives.
+    func matchTwoWords(
+        _ firstForms: [String],
+        _ secondForms: [String],
+        limit: Int = 3,
+        boost: (Int) -> Float = { _ in 0 }
+    ) -> [Int] {
+        guard !firstForms.isEmpty, !secondForms.isEmpty, firstForms[0] != secondForms[0] else { return [] }
+        let firstBytes = firstForms.map { Array($0.utf8) }
+        let secondBytes = secondForms.map { Array($0.utf8) }
+        var scored: [(entry: Int, score: Float, tier: Int)] = []
+
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            for index in entries.indices {
+                let start = Int(searchStart[index])
+                let split = Int(searchSplit[index])
+                let end = Int(searchEnd[index])
+
+                var s1 = 0
+                var s2 = 0
+                var firstMatchStart = -1
+                var secondMatchStart = -1
+                var distinctMatch = false
+
+                var wordStart = start
+                while wordStart < end {
+                    var wordEnd = wordStart
+                    while wordEnd < end, bytes[wordEnd] != 32, bytes[wordEnd] != UInt8(ascii: "|") { wordEnd += 1 }
+                    let length = wordEnd - wordStart
+                    let inName = wordStart < split
+                    let quality = inName ? 2 : 1
+
+                    let matchedFirst = firstBytes.contains { needle in
+                        guard needle.count == length else { return false }
+                        for k in 0..<length where bytes[wordStart + k] != needle[k] { return false }
+                        return true
+                    }
+                    let matchedSecond = secondBytes.contains { needle in
+                        guard needle.count == length else { return false }
+                        for k in 0..<length where bytes[wordStart + k] != needle[k] { return false }
+                        return true
+                    }
+
+                    if matchedFirst {
+                        if secondMatchStart >= 0 && secondMatchStart != wordStart { distinctMatch = true }
+                        if quality > s1 {
+                            s1 = quality
+                            firstMatchStart = wordStart
+                        } else if firstMatchStart < 0 {
+                            firstMatchStart = wordStart
+                        }
+                    }
+                    if matchedSecond {
+                        if firstMatchStart >= 0 && firstMatchStart != wordStart { distinctMatch = true }
+                        if quality > s2 {
+                            s2 = quality
+                            secondMatchStart = wordStart
+                        } else if secondMatchStart < 0 {
+                            secondMatchStart = wordStart
+                        }
+                    }
+                    wordStart = wordEnd + 1
+                }
+
+                guard s1 > 0, s2 > 0, distinctMatch else { continue }
+                var nameWords = 1
+                for i in start..<split where bytes[i] == 32 { nameWords += 1 }
+                let fill = 0.4 * Float(min(2, nameWords)) / Float(nameWords)
+                let tier = s1 + s2
+                let total = Float(tier) + fill + 0.5 * min(1, boost(index))
+                scored.append((index, total, tier))
+            }
+        }
+
+        guard !scored.isEmpty else { return [] }
+        scored.sort { $0.score != $1.score ? $0.score > $1.score : $0.entry < $1.entry }
+        let topTier = scored[0].tier
+        var topFamilies: Set<Int32> = []
+        for item in scored where item.tier == topTier {
+            let fam = family(of: item.entry)
+            topFamilies.insert(fam >= 0 ? fam : Int32(-1 - item.entry))
+        }
+        // Specificity gate: both words in the name always qualifies; one name + one keyword
+        // allows up to 4 families; keyword-only pairs require <= 3 families.
+        if topTier == 3 && topFamilies.count > 4 { return [] }
+        if topTier == 2 && topFamilies.count > 3 { return [] }
+
+        var picked: [Int] = []
+        var usedFamilies: Set<Int32> = []
+        for item in scored where picked.count < limit {
+            let fam = family(of: item.entry)
+            guard fam < 0 || usedFamilies.insert(fam).inserted else { continue }
+            picked.append(item.entry)
+        }
+        return picked
+    }
 }
 
 /// Folding and word splitting shared by the emoji index (scripts/build-emoji-data.py folds

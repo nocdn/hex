@@ -10,6 +10,8 @@ nonisolated enum EmojiShortcode {
     /// The shortest name a token holds: two letters or digits, so ":pi" suggests and ":p" is
     /// just a colon.
     static let minimumNameLength = 2
+    /// How many emoji the strip offers during colon shortcode search.
+    static let stripLimit = 5
 
     /// A ":name" right before the cursor, as typed.
     struct Token: Equatable, Sendable {
@@ -86,7 +88,7 @@ nonisolated enum EmojiShortcode {
         enabled: Bool,
         library: EmojiLibrary,
         usage: [Int: Float] = [:],
-        limit: Int = 3
+        limit: Int = stripLimit
     ) -> [Int] {
         guard enabled, let token = token(before: text) else { return [] }
         return matches(token: token, library: library, usage: usage, limit: limit)
@@ -96,7 +98,7 @@ nonisolated enum EmojiShortcode {
         token: Token,
         library: EmojiLibrary,
         usage: [Int: Float] = [:],
-        limit: Int = 3
+        limit: Int = stripLimit
     ) -> [Int] {
         var picked: [Int] = []
         var seen: Set<Int> = []
@@ -110,9 +112,19 @@ nonisolated enum EmojiShortcode {
         for hit in exactHits(for: token, library: library, usage: usage) {
             take(Int(hit.entry))
         }
+        if picked.count < limit {
+            for entry in smartExactMatches(for: token, library: library, usage: usage, limit: limit) {
+                take(entry)
+            }
+        }
+        if picked.count < limit {
+            for entry in EmojiSmartMatch.prefixMatches(for: token.lookupName, in: library, limit: limit) {
+                take(entry)
+            }
+        }
         guard picked.count < limit else { return picked }
         // The names and keywords the token starts, the index's own order and your use deciding.
-        for entry in library.search(token.lookupName, limit: limit + 8, boost: { usage[$0] ?? 0 }) {
+        for entry in library.search(token.lookupName, limit: limit + 12, boost: { usage[$0] ?? 0 }) {
             take(entry)
         }
         return picked
@@ -125,9 +137,34 @@ nonisolated enum EmojiShortcode {
         library: EmojiLibrary,
         usage: [Int: Float] = [:]
     ) -> Completion? {
-        guard let token = token(before: text),
-              let hit = exactHits(for: token, library: library, usage: usage).first else { return nil }
-        return Completion(token: token, entry: Int(hit.entry))
+        guard let token = token(before: text) else { return nil }
+        if let hit = exactHits(for: token, library: library, usage: usage).first {
+            return Completion(token: token, entry: Int(hit.entry))
+        }
+        if let entry = smartExactMatches(for: token, library: library, usage: usage, limit: 1).first {
+            return Completion(token: token, entry: entry)
+        }
+        return nil
+    }
+
+    /// Smart alias / morphological / two-word phrase matches for an exact shortcode token
+    /// (`:muscle`, `:celebration`, `:bicep`, `:cry_laugh`, `:mind_blown`).
+    private static func smartExactMatches(
+        for token: Token,
+        library: EmojiLibrary,
+        usage: [Int: Float],
+        limit: Int
+    ) -> [Int] {
+        let name = token.lookupName
+        guard !name.isEmpty else { return [] }
+        let parts = name.split(separator: " ").map(String.init)
+        if parts.count == 2 {
+            return EmojiSuggester.forPhrase(first: parts[0], second: parts[1], library: library, usage: usage, limit: limit)
+        }
+        if parts.count == 1 {
+            return EmojiSuggester.forWord(parts[0], library: library, usage: usage, limit: limit)
+        }
+        return []
     }
 
     /// The emoji whose name or alias is exactly the token's, strongest first: a one-word name

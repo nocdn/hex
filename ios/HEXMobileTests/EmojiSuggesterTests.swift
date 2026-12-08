@@ -523,4 +523,104 @@ final class EmojiSuggesterTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(heldWords.hits, 27)
         XCTAssertGreaterThanOrEqual(blindWords.hits, 35)
     }
+
+    func testSmartSingleWordAndTwoWordInlineMatching() throws {
+        let library = try library()
+        func word(_ text: String) -> [String] {
+            EmojiSuggester.forWord(EmojiText.fold(text), library: library, limit: 3).map { library.entries[$0].emoji }
+        }
+        func phrase(_ first: String, _ second: String) -> [String] {
+            EmojiSuggester.forPhrase(first: first, second: second, library: library, limit: 3).map { library.entries[$0].emoji }
+        }
+
+        // Words that previously missed due to CLDR weights < 0.85 or unstemmed nominalizations.
+        XCTAssertEqual(word("muscle").first, "💪")
+        XCTAssertEqual(word("muscles").first, "💪")
+        XCTAssertEqual(word("bicep").first, "💪")
+        XCTAssertEqual(word("biceps").first, "💪")
+        XCTAssertEqual(word("flex").first, "💪")
+        XCTAssertEqual(word("celebration").first, "🎉")
+        XCTAssertEqual(word("celebrating").first, "🎉")
+        XCTAssertEqual(word("confetti").first, "🎊")
+        XCTAssertEqual(word("clown").first, "🤡")
+        XCTAssertEqual(word("nerd").first, "🤓")
+        XCTAssertEqual(word("shrug").first, "🤷")
+        XCTAssertEqual(word("salute").first, "🫡")
+        XCTAssertEqual(word("clap").first, "👏")
+        XCTAssertEqual(word("melting").first, "🫠")
+
+        // Generic everyday prose words must not spuriously match obscure CLDR keywords.
+        for generic in ["come", "tell", "keep", "hard", "real", "long", "side", "part", "line", "name", "case", "way", "first", "last", "next", "end"] {
+            XCTAssertEqual(word(generic), [], "generic word '\(generic)' should not suggest an emoji")
+        }
+
+        // Two-word emoji phrases.
+        XCTAssertEqual(phrase("cry", "laugh").first, "😂")
+        XCTAssertEqual(phrase("crying", "laughing").first, "😂")
+        XCTAssertEqual(phrase("thumbs", "up").first, "👍")
+        XCTAssertEqual(phrase("blue", "heart").first, "💙")
+        XCTAssertEqual(phrase("hot", "dog").first, "🌭")
+        XCTAssertEqual(phrase("ice", "cream").first, "🍦")
+        XCTAssertEqual(phrase("mind", "blown").first, "🤯")
+        XCTAssertEqual(phrase("face", "palm").first, "🤦")
+        XCTAssertEqual(phrase("high", "five").first, "🙌")
+        XCTAssertEqual(phrase("red", "flag").first, "🚩")
+        XCTAssertEqual(phrase("muscle", "arm").first, "💪")
+        XCTAssertEqual(phrase("confetti", "party").first, "🎊")
+        XCTAssertEqual(phrase("fire", "heart").first, "❤️‍🔥")
+
+        // Normal prose pairs should not merge into a 2-word phrase match.
+        XCTAssertEqual(phrase("good", "laugh"), [])
+        XCTAssertEqual(phrase("big", "dog"), [])
+        XCTAssertEqual(phrase("my", "pizza"), [])
+    }
+
+    func testPickingATwoWordInlineEmojiReplacesBothWordsAndRevertsBoth() throws {
+        let suite = "anomaly.hex.tests.emoji-two-word"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let target = FixtureTextTarget(text: "that was cry laugh")
+        target.autocapitalizationType = .none
+        let view = FullKeyboardView(model: KeyboardViewModel(), target: target)
+        view.emojiOverride = true
+        view.makeEmojiUsage = { EmojiUsageStore(defaults: defaults) }
+        view.refreshEmojiKey()
+        view.engine.configureForField()
+
+        let literal = KeyboardSuggestion(displayText: "“laugh”", replacement: "laugh", kind: .keepLiteral)
+        let laughs = KeyboardSuggestion(displayText: "laughs", replacement: "laughs", kind: .primary(autoReplace: false))
+        let laughed = KeyboardSuggestion(displayText: "laughed", replacement: "laughed", kind: .secondary)
+        let strip = try XCTUnwrap(view.withTypedWordEmoji([literal, laughs, laughed]))
+        XCTAssertEqual(strip.count, 3)
+        XCTAssertEqual(strip[2].kind, .emoji, "emoji takes the rightmost box")
+        XCTAssertEqual(strip[2].replacement, "😂")
+        XCTAssertEqual(strip[2].replacedText, "cry laugh")
+
+        view.engine.acceptSuggestion(strip[2])
+        XCTAssertEqual(target.text, "that was 😂 ", "picking a 2-word emoji replaces both words")
+
+        view.engine.deleteBackward(source: "key")
+        XCTAssertEqual(target.text, "that was 😂")
+        view.engine.revertCorrection()
+        XCTAssertEqual(target.text, "that was cry laugh", "deleting the space and reverting restores both words")
+
+        // A 1-word match after a generic word only replaces the emoji word itself.
+        let singleTarget = FixtureTextTarget(text: "a good muscle")
+        singleTarget.autocapitalizationType = .none
+        let singleView = FullKeyboardView(model: KeyboardViewModel(), target: singleTarget)
+        singleView.emojiOverride = true
+        singleView.makeEmojiUsage = { EmojiUsageStore(defaults: defaults) }
+        singleView.refreshEmojiKey()
+        singleView.engine.configureForField()
+        let muscleLit = KeyboardSuggestion(displayText: "“muscle”", replacement: "muscle", kind: .keepLiteral)
+        let muscles = KeyboardSuggestion(displayText: "muscles", replacement: "muscles", kind: .primary(autoReplace: false))
+        let muscled = KeyboardSuggestion(displayText: "muscled", replacement: "muscled", kind: .secondary)
+        let muscleStrip = try XCTUnwrap(singleView.withTypedWordEmoji([muscleLit, muscles, muscled]))
+        XCTAssertEqual(muscleStrip[2].replacement, "💪")
+        XCTAssertNil(muscleStrip[2].replacedText)
+        singleView.engine.acceptSuggestion(muscleStrip[2])
+        XCTAssertEqual(singleTarget.text, "a good 💪 ")
+    }
 }

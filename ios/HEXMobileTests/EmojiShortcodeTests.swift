@@ -129,4 +129,62 @@ final class EmojiShortcodeTests: XCTestCase {
         XCTAssertTrue(FullKeyboardSettings(defaults: defaults).emojiShortcodes)
         XCTAssertTrue(defaults.bool(forKey: "experiments.emojiShortcodes"))
     }
+
+    func testShortcodesReturnUpToFiveAndSupportSmartAliases() throws {
+        let library = try library()
+        let ha = EmojiShortcode.matches(before: ":ha", enabled: true, library: library)
+            .map { library.entries[$0].emoji }
+        XCTAssertEqual(ha.count, 5, "colon search offers 5 emoji by default")
+
+        let celebration = EmojiShortcode.matches(before: ":celebration", enabled: true, library: library)
+            .map { library.entries[$0].emoji }
+        XCTAssertEqual(celebration.count, 5)
+        XCTAssertEqual(celebration.first, "🎉")
+
+        let muscle = EmojiShortcode.matches(before: ":muscle", enabled: true, library: library)
+            .map { library.entries[$0].emoji }
+        XCTAssertEqual(muscle.first, "💪")
+
+        let cryLaugh = EmojiShortcode.matches(before: ":cry_laugh", enabled: true, library: library)
+            .map { library.entries[$0].emoji }
+        XCTAssertEqual(cryLaugh.first, "😂")
+
+        XCTAssertEqual(
+            EmojiShortcode.completion(before: ":muscle", library: library).map { library.entries[$0.entry].emoji },
+            "💪"
+        )
+        XCTAssertEqual(
+            EmojiShortcode.completion(before: ":confetti", library: library).map { library.entries[$0.entry].emoji },
+            "🎊"
+        )
+    }
+
+    func testStripExpandsToFiveEqualSlotsForShortcodesAndTapsFifthSlot() throws {
+        let target = FixtureTextTarget(text: "hello :ha")
+        target.autocapitalizationType = .none
+        let view = FullKeyboardView(model: KeyboardViewModel(), target: target)
+        view.emojiOverride = true
+        view.emojiShortcodesEnabled = true
+        view.frame = CGRect(x: 0, y: 0, width: 393, height: 254)
+        view.refreshEmojiKey()
+        view.engine.configureForField()
+        view.refreshStrip()
+        view.layoutIfNeeded()
+
+        let strip = view.stripView
+        let slots = strip.subviews.compactMap { $0 as? KeyboardStripSlot }.sorted { $0.tag < $1.tag }
+        XCTAssertEqual(slots.count, 5, "strip expands to 5 slots for colon emoji search")
+        let widths = slots.map(\.frame.width)
+        XCTAssertEqual(widths.max() ?? 0, widths.min() ?? 0, accuracy: 0.01, "all 5 slots are equal width")
+        let fifthEmoji = try XCTUnwrap(slots[4].suggestion?.replacement)
+        XCTAssertEqual(slots[4].suggestion?.kind, .emoji)
+
+        // Tapping the 5th slot replaces the ":ha" token cleanly and shrinks back to 3 slots.
+        slots[4].sendActions(for: .touchUpInside)
+        XCTAssertEqual(target.text, "hello \(fifthEmoji)")
+        view.refreshStrip()
+        view.layoutIfNeeded()
+        let shrunkSlots = strip.subviews.compactMap { $0 as? KeyboardStripSlot }
+        XCTAssertEqual(shrunkSlots.count, 3, "strip returns to 3 slots after shortcode finishes")
+    }
 }
