@@ -875,8 +875,10 @@ narrow to start at the left margin and end at the same delete key, puts `;` just
 space bar where it can give up a letter's width, and types `<`, `>` and `:` with a shift you
 press or caps lock (auto-capitalization leaves the comma); on the split Duo the two
 punctuation keys join only the left half, on a pitch narrowed so it keeps its right edge (its
-top-row keys are narrower), and `;` takes from the left space bar. A URL, email or web search
-field keeps its own `.` key instead of row 1's, and Labs › Comma and period keys adds no second pair
+top-row keys are narrower), and `;` takes from the left space bar. On the joined keyboard, web
+search, URL and email fields keep row 1's `,` and `.` (with `/` beside space in URL fields and
+`@` in email fields, and no second `.`), while the split Duo keeps each field's punctuation
+beside space; Labs › Comma and period keys adds no second pair
 beside the space bar where this experiment put them on row 1. Off, every layout is key for key
 the one it was. Kept per
 language in the App Group
@@ -1068,7 +1070,7 @@ stay clear of the dividers, here and when a pressed word shows it) and a 38 pt c
 drawn whole (38 / 2 / 1.529 ≈ 12.4 pt); 1 × 24 pt dividers between filled cells, hidden beside the
 bubble; and the Hex key in a 59 pt cell of its own at its end of the bar, as Apple's writing
 tools icon has at the other (a TestFlight screenshot, iPhone 17 Pro Max, iOS 27.2.1), with a
-divider between it and the word beside it. Where Apple's icon sits, a narrower cell holds a
+4 pt dead buffer beside the divider and the word next to it. Where Apple's icon sits, a narrower cell holds a
 search key, as on Raycast's keyboard: a white magnifying glass (black in light mode) about
 17 pt across on the words' line, centred as far in from the bar's edge as the Hex mark
 (29.5 pt). Its cell is 52 pt (`KeyboardLayout.stripSearchFrame`), so its divider stands
@@ -1368,7 +1370,8 @@ pills, `KeyboardLayout.stripTouchBand`), so a tap just above a keycap types it
 rather than picking a suggestion (Apple's keys reach about 8 pt above theirs,
 measured in the simulator). While you type (a
 key is down, or one went down or came up in the last 0.12 s) the strip's bottom
-8 pt rim goes to the row-1 key below the finger
+8 pt rim under the suggestions — and bottom 6 pt rim under the Hex cell — goes to
+the row-1 key below the finger
 (`FullKeyboardEngine.takesStripTouch`): Record typing logs showed every strip
 pick that soon after a key was an e aimed high landing on the left slot, which
 kept "th" and typed a space where "the" was meant; nobody reads a new suggestion

@@ -6,9 +6,9 @@ extension FullKeyboardView {
     func setRecording(_ recording: Bool) {
         showsRecording = recording
         dismissStyleMenu()
-
         if recording {
             closeEmojiPanel()
+            closeClipboardPanel()
             hideModelNotice()
             hideUndo()
             plane.cancelAllTouches()

@@ -68,9 +68,22 @@ final class HexKeyRecordingPanel: UIView {
         let trailing = bounds.width - inset
         let doneX = hexOnLeading ? leading : trailing
         let cancelX = hexOnLeading ? trailing : leading
-        for (button, x) in [(doneButton, doneX), (cancelButton, cancelX)] {
+        let hitTop = max(4, y - diameter / 2)
+        let hitBottom = max(4, bounds.height - (y + diameter / 2))
+        let outerHit = max(7, inset - diameter / 2)
+        let innerHit = max(7, 44 - diameter - outerHit)
+        for (button, x, isLeading) in [
+            (doneButton, doneX, hexOnLeading),
+            (cancelButton, cancelX, !hexOnLeading),
+        ] {
             button.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
             button.center = CGPoint(x: x, y: y)
+            button.hitOutsets = UIEdgeInsets(
+                top: hitTop,
+                left: isLeading ? outerHit : innerHit,
+                bottom: hitBottom,
+                right: isLeading ? innerHit : outerHit
+            )
         }
 
         let start = leading + diameter / 2 + 8
@@ -109,6 +122,7 @@ private final class DictationDiscButton: UIControl {
         }
     }
     var reduceMotion = false
+    var hitOutsets = UIEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
     private let ring = CAShapeLayer()
     private var phase: DotScopePhase = .idle
     private let isCancel: Bool
@@ -140,7 +154,12 @@ private final class DictationDiscButton: UIControl {
     }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        bounds.insetBy(dx: -4, dy: -4).contains(point)
+        bounds.inset(by: UIEdgeInsets(
+            top: -hitOutsets.top,
+            left: -hitOutsets.left,
+            bottom: -hitOutsets.bottom,
+            right: -hitOutsets.right
+        )).contains(point)
     }
 
     override func didMoveToWindow() {

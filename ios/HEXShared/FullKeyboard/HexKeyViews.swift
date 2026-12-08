@@ -36,6 +36,8 @@ final class HexKeyControl: UIControl {
     var onMenuOpen: ((CGPoint) -> Void)?
     var onMenuDrag: ((CGPoint) -> Void)?
     var onMenuRelease: ((CGPoint) -> Void)?
+    /// Yields a new touch in the strip's bottom rim to row 1 while actively typing.
+    var yieldsTouch: ((CGPoint) -> Bool)?
 
     private var gesture = HexKeyGesture()
     private var holdWork: DispatchWorkItem?
@@ -73,6 +75,21 @@ final class HexKeyControl: UIControl {
     override func accessibilityActivate() -> Bool {
         onHold?()
         return true
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard super.point(inside: point, with: event) else { return false }
+        if !isTracking, yieldsTouch?(point) == true { return false }
+        return true
+    }
+
+    /// Drawn mark size: 30 pt in Apple's 34 pt strip capsule, 25–26 pt on docked iPad keycaps,
+    /// and 22 pt on 42–45 pt phone keycaps.
+    nonisolated static func markSize(inStrip: Bool, room: CGFloat) -> CGFloat {
+        if inStrip {
+            return min(30, min(room, max(room * 0.85, room - 4)))
+        }
+        return room >= 50 ? min(26, max(25, room * 0.44)) : min(22, room * 0.53)
     }
 
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
@@ -148,6 +165,8 @@ final class HexKeyControl: UIControl {
                 shadow: palette.keyShadow,
                 radius: cornerRadius
             )
+            // The strip shows the 30 pt dictation disc directly; keycap placement draws a key.
+            let _ = isWarm
         }
         let diameter = inStrip ? stripDiscDiameter : min(30, max(0, cap.height - 8))
         let disc = DictationStripAppearance.disc(in: cap, centeredAt: markMidY, diameter: diameter)
@@ -169,7 +188,7 @@ final class HexKeyControl: UIControl {
         let width = max(height, ceil(size.width) + 6)
         // Inside the keycap, clear of its corner radius; in the strip (no keycap) beside the mark.
         let x = inStrip ? mark.maxX - width / 2 : min(cap.maxX - width - 2, mark.maxX - 3)
-        let y = inStrip ? mark.minY - height / 2 : cap.minY + 2
+        let y = inStrip ? max(0, mark.minY - height / 2) : cap.minY + 2
         let badge = CGRect(x: x, y: y, width: width, height: height)
         palette.dictationDisc.setFill()
         UIBezierPath(roundedRect: badge, cornerRadius: height / 2).fill()
