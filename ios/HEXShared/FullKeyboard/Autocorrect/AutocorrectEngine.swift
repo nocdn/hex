@@ -105,6 +105,16 @@ final class AutocorrectEngine {
     /// start; if they immediately retype the exact original words, Space respects them.
     private(set) var dismantledCorrection: AppliedCorrection?
     private var dismantledTypedAny = false
+    /// A correction made in this field, and whether Backspace has since erased into it, leaving
+    /// part of what autocorrect wrote ("got" → "go" or "g").
+    struct RecentCorrection: Equatable {
+        let correction: AppliedCorrection
+        var erasedInto = false
+    }
+    /// The corrections made in this field, oldest first, at most `recentCorrectionLimit`: one you
+    /// erased into and typed back to what you had turns it down (`consumeEditedBack`).
+    private(set) var recentCorrections: [RecentCorrection] = []
+    static let recentCorrectionLimit = 8
     /// The language of the fix space would apply to the word it was asked about: the
     /// partner's when its fix won, else this engine's; nil for a text replacement.
     private(set) var lastFixLanguage: KeyboardLanguage?
@@ -300,6 +310,7 @@ final class AutocorrectEngine {
 
     func forgetCorrection() {
         lastCorrection = nil
+        recentCorrections.removeAll()
         clearDismantledCorrection()
     }
 
@@ -309,12 +320,48 @@ final class AutocorrectEngine {
     }
 
     func recordAppliedCorrection(original: String, corrected: String, anchor: String, changes: [AppliedCorrection.Change]) {
-        lastCorrection = AppliedCorrection(original: original, corrected: corrected, changes: changes, anchor: anchor)
+        let correction = AppliedCorrection(original: original, corrected: corrected, changes: changes, anchor: anchor)
+        lastCorrection = correction
+        recentCorrections.append(RecentCorrection(correction: correction))
+        if recentCorrections.count > Self.recentCorrectionLimit {
+            recentCorrections.removeFirst(recentCorrections.count - Self.recentCorrectionLimit)
+        }
         clearDismantledCorrection()
     }
 
-    /// Records when Backspace erased a just-applied autocorrection back to where it began.
+    /// A word finished right where one of `recentCorrections` was made, once Backspace erased into
+    /// it, reading again as what you typed: part of it erased and retyped ("got" → "g" → "gpt"),
+    /// straight away or after going back to it later with the text before it unchanged. That turns
+    /// the correction down as the Undo pill does; its changes are returned for the caller to keep
+    /// (`suppressAndKeep`, or the retroactive repair's own suppression) and learn from. The newest
+    /// match wins. A field the host cleared (Send) never counts: nothing was erased into.
+    func consumeEditedBack(beforeInput: String?) -> AppliedCorrection? {
+        guard let index = editedBack(beforeInput: beforeInput) else { return nil }
+        let correction = recentCorrections[index].correction
+        recentCorrections.remove(at: index)
+        if lastCorrection == correction { lastCorrection = nil }
+        clearDismantledCorrection()
+        return correction
+    }
+
+    /// The index in `recentCorrections` that `consumeEditedBack` would take now, without taking it:
+    /// the strip doesn't offer to correct it again while you retype it.
+    func editedBack(beforeInput: String?) -> Int? {
+        guard let before = beforeInput, !before.isEmpty else { return nil }
+        for index in recentCorrections.indices.reversed() where recentCorrections[index].erasedInto {
+            let correction = recentCorrections[index].correction
+            guard !correction.changes.isEmpty,
+                  let typed = correction.suffixAfterPrefix(in: before),
+                  typed.caseInsensitiveCompare(correction.original) == .orderedSame else { continue }
+            return index
+        }
+        return nil
+    }
+
+    /// Records when Backspace erased a just-applied autocorrection back to where it began, and
+    /// marks any recent one it erased into (`RecentCorrection.erasedInto`).
     func noteDeleteAcrossCorrection(beforeDelete: String?, afterDelete: String?) {
+        if let after = afterDelete { markErasedInto(after: after) }
         guard let lastCorrection,
               let after = afterDelete,
               lastCorrection.suffixAfterPrefix(in: after)?.isEmpty == true,
@@ -326,6 +373,16 @@ final class AutocorrectEngine {
         else { return }
         dismantledCorrection = lastCorrection
         dismantledTypedAny = false
+    }
+
+    private func markErasedInto(after: String) {
+        for index in recentCorrections.indices where !recentCorrections[index].erasedInto {
+            let correction = recentCorrections[index].correction
+            guard let left = correction.suffixAfterPrefix(in: after), !left.isEmpty,
+                  left.count < correction.corrected.count,
+                  correction.corrected.lowercased().hasPrefix(left.lowercased()) else { continue }
+            recentCorrections[index].erasedInto = true
+        }
     }
 
     /// Drops `dismantledCorrection` when the host moves the cursor away from its prefix or
@@ -361,6 +418,7 @@ final class AutocorrectEngine {
         if typed.caseInsensitiveCompare(dismantled.original) == .orderedSame {
             clearDismantledCorrection()
             lastCorrection = nil
+            recentCorrections.removeAll { $0.correction == dismantled }
             for change in dismantled.changes {
                 suppressAndKeep(change.from)
             }
@@ -690,6 +748,7 @@ final class AutocorrectEngine {
             && !learnedWords.contains(lower)
             && !Self.shorthandAllowlist.contains(lower)
             && !isDismantledRetype(beforeInput: beforeInput)
+            && editedBack(beforeInput: beforeInput) == nil
 
         partner?.beforeInput = beforeInput
         // Autocorrect off: your text replacements only.

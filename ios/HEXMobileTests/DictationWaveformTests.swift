@@ -95,7 +95,7 @@ final class DictationWaveformTests: XCTestCase {
         XCTAssertEqual(leftMean, rightMean, accuracy: 0.08, "left and right should stay balanced")
         XCTAssertGreaterThan(midMean, leftMean * 1.15, "middle should have a slight peak")
         XCTAssertGreaterThan(midMean, rightMean * 1.15, "middle should have a slight peak")
-        XCTAssertGreaterThan(leftMean, midMean * 0.55, "outer bars should still move substantially")
+        XCTAssertGreaterThan(leftMean, midMean * 0.7, "outer bars should stay close to the middle's height")
 
         let adjacentDiffs = zip(bars, bars.dropFirst()).map { abs($0 - $1) }
         let meanAdjacentDiff = adjacentDiffs.reduce(0, +) / Double(adjacentDiffs.count)
@@ -106,6 +106,28 @@ final class DictationWaveformTests: XCTestCase {
         let softBars = DictationWaveformShaper.shape(levels: analyzer.levels(from: softVoice), barCount: 53)
         let softMidMean = softBars[third..<(2 * third)].reduce(0, +) / Double(third)
         XCTAssertGreaterThan(softMidMean, 0.55, "normal soft iPhone speech should stay lively")
+    }
+
+    func testEachBarShakesQuicklyOnItsOwnClock() {
+        // Same bar and time → same value; values stay within ±30% and average out.
+        XCTAssertEqual(
+            DictationWaveformShaper.shake(bar: 7, elapsed: 1.234),
+            DictationWaveformShaper.shake(bar: 7, elapsed: 1.234)
+        )
+        let frames = (0..<600).map { Double($0) / 60 }
+        let samples = frames.map { DictationWaveformShaper.shake(bar: 7, elapsed: $0) }
+        XCTAssertTrue(samples.allSatisfy { $0 >= 0.7 && $0 <= 1.3 })
+        XCTAssertEqual(samples.reduce(0, +) / Double(samples.count), 1, accuracy: 0.05)
+
+        // A new height roughly 13–21 times a second, not every frame.
+        let jumps = zip(samples, samples.dropFirst()).filter { $0 != $1 }.count
+        XCTAssertGreaterThan(jumps, 120)
+        XCTAssertLessThan(jumps, 220)
+
+        // Neighbouring bars don't move in lockstep.
+        let neighbour = frames.map { DictationWaveformShaper.shake(bar: 8, elapsed: $0) }
+        let together = zip(samples, neighbour).filter { abs($0 - $1) < 0.01 }.count
+        XCTAssertLessThan(together, 60)
     }
 
     func testAudioSpectrumEmitsOverlappedSubFramesAndExpiresWhenStale() throws {

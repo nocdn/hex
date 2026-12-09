@@ -3,6 +3,9 @@ import UIKit
 /// Replaces the suggestion strip above the keys while Hex has an active dictation.
 @MainActor
 final class HexKeyRecordingPanel: UIView {
+    /// Space between the ✕ and ✓ discs and the ends of the waveform.
+    static let waveformGap: CGFloat = 16
+
     var palette = FullKeyboardPalette(isDark: false) { didSet { if palette != oldValue { applyPalette() } } }
     var onDone: (() -> Void)?
     var onCancel: (() -> Void)?
@@ -86,8 +89,8 @@ final class HexKeyRecordingPanel: UIView {
             )
         }
 
-        let start = leading + diameter / 2 + 8
-        let end = trailing - diameter / 2 - 8
+        let start = leading + diameter / 2 + Self.waveformGap
+        let end = trailing - diameter / 2 - Self.waveformGap
         scope.frame = CGRect(x: start, y: y - diameter / 2, width: max(0, end - start), height: diameter)
         accessibilityElements = hexOnLeading ? [doneButton, cancelButton] : [cancelButton, doneButton]
     }

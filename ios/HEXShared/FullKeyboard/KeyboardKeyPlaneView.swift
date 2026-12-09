@@ -708,7 +708,7 @@ final class KeyboardKeyPlaneView: UIView {
             }
             if case .character = kind { armAccentTimer(for: id) }
             // Held, the emoji key offers your recent emoji, as a held letter its accents.
-            if kind == .emoji { armAccentTimer(for: id) }
+            if kind == .emoji { armAccentTimer(for: id, delay: FullKeyboardEngine.emojiHoldDelay) }
             if kind == .space { armTrackpadHold(for: id) }
         }
         swipe?.began(id: id, at: sample.point, time: sample.timestamp)
@@ -911,7 +911,7 @@ final class KeyboardKeyPlaneView: UIView {
         deleteSwipe = nil
     }
 
-    private func armAccentTimer(for id: Int) {
+    private func armAccentTimer(for id: Int, delay: TimeInterval = FullKeyboardEngine.accentHoldDelay) {
         cancelAccentTimer(for: id)
         // Apple's number pad holds nothing.
         guard !engine.layout.isNumberPad else { return }
@@ -925,7 +925,7 @@ final class KeyboardKeyPlaneView: UIView {
             }
         }
         accentHoldWork[id] = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + FullKeyboardEngine.accentHoldDelay, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func armTrackpadHold(for id: Int) {

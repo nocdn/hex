@@ -46,8 +46,11 @@ the opposite end, and the waveform uses the space between the controls to show
 the live voice frequency spectrum (`DictationSpectrumAnalyzer`,
 `DictationWaveformShaper`: 32 log-spaced bands from 130 Hz to 3.5 kHz,
 distributed evenly across the rounded bars so every bar moves with varied
-real-spectrum heights around a slight balanced peak nearer the middle, falling
-back to varied voice-level bands when only scalar loudness is available). While transcribing, Done
+real-spectrum heights around a subtle balanced peak nearer the middle, falling
+back to varied voice-level bands when only scalar loudness is available). Each bar
+also shakes on its own clock, jumping to a new height ±30% about 17 times a second
+(`DictationWaveformShaper.shake`), so speech shimmers instead of gliding. The
+waveform keeps 16 pt clear of the ✕ and ✓ discs. While transcribing, Done
 dims again and a pulse crosses the waveform. A result inserted into the field
 crossfades directly to Undo dictation. Reduce Motion keeps the ring and waiting
 waveform still.
@@ -138,8 +141,9 @@ most one word of context on each side. Only plain text fields that allow
 autocorrect count (`TypingJournal.allows`). Nothing leaves the iPhone.
 
 - **Typing:** words you erase and retype, autocorrect fixes you undo from the
-  strip (or by erasing the correction with backspace and retyping what you
-  typed), suggestions you pick, and autocorrections you turn down by
+  strip (or by editing the correction back to what you typed: erasing it with
+  backspace, all of it or part of it, and retyping, straight away or later),
+  suggestions you pick, and autocorrections you turn down by
   tapping what you typed. A word you erase and retype counts only when it was
   plausibly a slip of the new one (`TypingLearning.isSlip`): the same word with
   other capitals or an apostrophe ("Im" then "I'm"), or, two letters or more,
@@ -1511,6 +1515,17 @@ back, without the space. Space keeps the fix. The offer comes back whenever the 
 the end of the latest autocorrection again, revisions ("well see" to "we'll see") and joins
 included. Text replacements offer none, as on Apple's.
 
+Editing a correction back to what you typed turns it down as the pill does, however you get
+there (`AutocorrectEngine.consumeEditedBack`). The field's last 8 corrections are kept
+(`recentCorrections`); once Backspace erases into one, leaving part of what autocorrect wrote
+("got " → "g"), finishing the word where it was made as what you typed ("gpt") keeps it, and
+the strip stops offering the fix while you retype it. That works straight away, or after going
+back past newer words, while the text before it is unchanged. Typing a different word there
+turns nothing down, and a field the host cleared (Send) never counts, since nothing was erased
+into. Erasing all of the latest correction and retyping it (`dismantledCorrection`) did this
+before; erasing only part of it didn't, so Space corrected it again (a 2026-12-09 typing log:
+"gpt" became "got" three times before the pill).
+
 ## Key clicks
 
 Every key of the full keyboard (delete, shift, 123 and return included, and
@@ -1532,6 +1547,23 @@ goes into the field by itself ends on iOS's success notification (`.success`, re
 it transcribes); Paste dictation, a tap of the person's own, and an empty transcript don't.
 Both follow Settings › Keyboard › Haptics and need Full Access, as the key ticks do, and the
 recording sessions of Hex and the keyboard allow haptics while recording.
+
+## Caps lock on a selection (full keyboard)
+
+With text selected in the field, a double tap on Shift (caps lock on) puts the selection in
+capitals, and Shift again (caps lock off) puts back what it was
+(`FullKeyboardEngine+SelectionCase`). A selection already all in capitals (letters with case
+decide: "HELLO, WORLD!" is, "123" isn't) shows caps lock on as it's selected, so one tap takes
+it out of capitals, with a capital wherever the field would start one ("GREAT WORK. BRAVO" →
+"Great work. Bravo" at a sentence's start, "API" → "api" mid-sentence). Text that wasn't all
+capitals comes back exactly as it was ("ask NASA" → "ASK NASA" → "ask NASA").
+
+A keyboard can read the host's selection (`selectedText`) but can't select anything, so the
+new text replaces the selection and the cursor is left after it. While it stays there with the
+text unchanged, Shift keeps toggling it, back and forth; selecting it again works the same.
+Caps lock shown for a selection goes off with the selection. Caps lock you turned on to change
+a selection goes off when the cursor leaves the text, and stays yours if you type on after it.
+Without a selection Shift is as before.
 
 ## Slides from 123, #+= and shift (full keyboard)
 
@@ -1599,7 +1631,8 @@ Hex's panel or search (Apple's emoji keyboard stays a globe press away); the sug
 need neither. The dictation bar has no strip, so Settings shows only Emoji key while the
 full keyboard is off. An emoji key
 right of 123 (after the globe) in text and web search fields, not web address, email or
-ASCII-only ones. Held (`FullKeyboardEngine.accentHoldDelay`, as a letter for its accents),
+ASCII-only ones. Held (`FullKeyboardEngine.emojiHoldDelay`, 0.22 s, sooner than a letter's
+0.36 s for its accents),
 it opens your recent emoji in the accents' callout (`AccentMenu.buildRecentEmoji`): up to
 sixteen in two rows of eight, the one you used last over the key and selected, the rest of
 its row running toward the keyboard's middle and the next eight above, each in your skin

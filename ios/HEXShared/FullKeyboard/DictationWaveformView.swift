@@ -1,15 +1,15 @@
 import UIKit
 
 /// A row of rounded bars. A pulse travels along it during preparation and
-/// transcription. While recording, every bar moves smoothly with live voice spectrum
-/// variation around a slight balanced peak nearer the middle.
+/// transcription. While recording, every bar moves with live voice spectrum variation
+/// around a subtle balanced peak nearer the middle, with a quick per-bar shake.
 @MainActor
 final class DictationWaveformView: UIView {
     private static let barWidth: CGFloat = 2.65
     private static let barPitch: CGFloat = 5.4
     private static let maxBars = 120
-    private static let attackTimeConstant = 0.022
-    private static let releaseTimeConstant = 0.13
+    private static let attackTimeConstant = 0.018
+    private static let releaseTimeConstant = 0.09
     private static let reducedAttackTimeConstant = 0.08
     private static let reducedReleaseTimeConstant = 0.20
     private static let settleThreshold = 0.004
@@ -190,7 +190,10 @@ final class DictationWaveformView: UIView {
 
         var peak = 0.0
         for index in displayedHeights.indices {
-            let target = index < targets.count ? targets[index] : 0
+            var target = index < targets.count ? targets[index] : 0
+            if !reduceMotion, target > 0 {
+                target = min(1, target * DictationWaveformShaper.shake(bar: index, elapsed: elapsed))
+            }
             let current = displayedHeights[index]
             let response = target > current ? attackTau : releaseTau
             var next = current + (target - current) * (1 - exp(-delta / response))

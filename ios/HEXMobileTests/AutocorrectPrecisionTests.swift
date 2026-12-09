@@ -74,6 +74,90 @@ final class AutocorrectPrecisionTests: XCTestCase {
         XCTAssertEqual(target.text, "open backwindow and backwindow ")
     }
 
+    /// TestFlight-style typing log, 2026-12-09: "gpt " became "got "; Backspace took the space,
+    /// "t" and "o", "pt" went back in and Space made it "got " again, three times over, until the
+    /// Undo pill. Erasing into a correction and typing back what you had now turns it down, as
+    /// the pill does, straight away or after going back past a newer correction.
+    func testEditingAPartlyErasedCorrectionBackToWhatYouTypedKeepsIt() throws {
+        let target = FixtureTextTarget()
+        target.autocapitalizationType = UITextAutocapitalizationType.none
+        let store = LearnedWordsStore(defaults: defaults)
+        let autocorrect = AutocorrectEngine(checker: SystemTextChecker(), learnedWords: store)
+        let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
+        autocorrect.decoder = TypingDecoder(model: model)
+        let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: autocorrect)
+        engine.width = 402
+        var now: TimeInterval = 900
+        engine.clock = { now }
+        engine.configureForField()
+        let journalDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hex-edit-back-journal-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: journalDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: journalDir) }
+        let journalSettings = TypingJournalSettings(defaults: defaults)
+        journalSettings.isEnabled = true
+        let journal = TypingJournal(directory: journalDir, settings: journalSettings)
+        engine.journal = journal
+
+        func tap(_ kind: KeyKind) {
+            let f = engine.layout.key(kind)!.frame
+            let p = CGPoint(x: f.midX, y: f.midY)
+            engine.touchBegan(id: 1, at: p)
+            engine.touchEnded(id: 1, at: p)
+            now += 0.1
+        }
+        func typeWord(_ s: String) {
+            for ch in s { tap(ch == " " ? .space : .character(String(ch))) }
+        }
+
+        // 1. The log's sequence, keeping the "g".
+        typeWord("can you call a gpt ")
+        XCTAssertEqual(target.text, "can you call a got ")
+        tap(.delete)
+        tap(.delete)
+        tap(.delete)
+        XCTAssertEqual(target.text, "can you call a g")
+        typeWord("pt")
+        XCTAssertFalse(engine.suggestions.contains(where: \.willAutoReplace), "the strip doesn't offer got again")
+        tap(.space)
+        XCTAssertEqual(target.text, "can you call a gpt ")
+        XCTAssertEqual(journal.current.corrections.filter { $0.kind == .undone && $0.final == "gpt" }.count, 1)
+        XCTAssertTrue(store.contains("gpt"), "kept as your word, as the Undo pill keeps it")
+        typeWord("and gpt ")
+        XCTAssertEqual(target.text, "can you call a gpt and gpt ")
+
+        // 2. Back past a newer correction: "teh" → "the", then "adn" → "and"; erasing to "t" and
+        //    typing "eh" keeps "teh".
+        while target.hasText { target.deleteBackward() }
+        engine.configureForField()
+        typeWord("teh cat adn ")
+        XCTAssertEqual(target.text, "the cat and ")
+        while target.text != "t" { tap(.delete) }
+        typeWord("eh ")
+        XCTAssertEqual(target.text, "teh ")
+
+        // 3. Erasing into a correction and typing a different word turns nothing down.
+        while target.hasText { target.deleteBackward() }
+        engine.configureForField()
+        typeWord("taht ")
+        XCTAssertEqual(target.text, "that ")
+        while target.text != "th" { tap(.delete) }
+        typeWord("en ")
+        XCTAssertEqual(target.text, "then ")
+        typeWord("taht ")
+        XCTAssertEqual(target.text, "then that ", "still corrected")
+
+        // 4. A field the host cleared (Send) never counts: the same typo is corrected again.
+        while target.hasText { target.deleteBackward() }
+        engine.configureForField()
+        typeWord("adn ")
+        XCTAssertEqual(target.text, "and ")
+        while target.hasText { target.deleteBackward() }
+        engine.textDidChange()
+        typeWord("adn ")
+        XCTAssertEqual(target.text, "and ")
+    }
+
     func testBackspaceRetypeUndoHandlesTwoWordRevisionsLongEmojiPrefixesAndNeverLeaksAcrossSendsOrFields() throws {
         let target = FixtureTextTarget()
         target.autocapitalizationType = UITextAutocapitalizationType.none

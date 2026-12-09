@@ -87,7 +87,7 @@ final class EmojiKeyHoldTests: XCTestCase {
 
         let down = CGPoint(x: key.midX, y: key.midY + lift)
         view.plane.began(id: 1, sample: sample(down))
-        RunLoop.main.run(until: Date().addingTimeInterval(FullKeyboardEngine.accentHoldDelay + 0.15))
+        RunLoop.main.run(until: Date().addingTimeInterval(FullKeyboardEngine.emojiHoldDelay + 0.1))
         let menu = try XCTUnwrap(view.engine.activeAccentMenu, "the hold opens the callout")
         XCTAssertTrue(menu.picksEmoji)
         XCTAssertEqual(menu.options.count, 16, "your three, topped up with the panel's common ones")
@@ -107,7 +107,7 @@ final class EmojiKeyHoldTests: XCTestCase {
 
         // Let go in place: the one used last.
         view.plane.began(id: 2, sample: sample(down))
-        RunLoop.main.run(until: Date().addingTimeInterval(FullKeyboardEngine.accentHoldDelay + 0.15))
+        RunLoop.main.run(until: Date().addingTimeInterval(FullKeyboardEngine.emojiHoldDelay + 0.1))
         XCTAssertEqual(view.engine.activeAccentMenu?.selectedOption, "🚀")
         view.plane.ended(id: 2, sample: sample(down))
         XCTAssertEqual(field.text, "🚀🚀")

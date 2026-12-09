@@ -24,6 +24,7 @@ struct HEXMobileApp: App {
         MultilingualParakeetSettings().applyLaunchArguments()
         KeyboardParakeetSettings().applyLaunchArguments()
         SettingsSnapshotFixture.applyDefaults()
+        TypingLogDeviceMirror.applyLaunchArguments()
         #endif
         KeyboardParakeetSettings().forgetUnavailableWithoutReason()
         HexInbox.sweep()

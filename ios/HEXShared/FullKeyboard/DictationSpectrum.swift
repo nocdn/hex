@@ -137,7 +137,7 @@ nonisolated final class DictationSpectrumAnalyzer {
 }
 
 /// Maps live voice spectrum bands onto all waveform bars so every bar moves with crisp,
-/// natural bar-to-bar variation and a slight balanced peak nearer the middle.
+/// natural bar-to-bar variation and a subtle balanced peak nearer the middle.
 nonisolated enum DictationWaveformShaper {
     static let bandCount = DictationSpectrumAnalyzer.bandCount
 
@@ -147,7 +147,7 @@ nonisolated enum DictationWaveformShaper {
     private static let kneeThreshold = 0.25
     private static let driveExponent = 0.65
     private static let driveGain = 1.18
-    private static let edgeArchFloor = 0.46
+    private static let edgeArchFloor = 0.64
     private static let archExponent = 1.15
     private static let primaryStride = 13
     private static let primaryOffset = 5
@@ -192,6 +192,21 @@ nonisolated enum DictationWaveformShaper {
         }
     }
 
+    private static let shakeDepth = 0.3
+    private static let shakeRate = 17.0
+
+    /// A quick per-bar height multiplier (`1 ± shakeDepth`) that jumps to a new value
+    /// about `shakeRate` times a second, each bar on its own clock, so speech reads as
+    /// a lively shimmer rather than a smooth glide. Deterministic for a given time.
+    static func shake(bar: Int, elapsed: Double) -> Double {
+        let seed = UInt64(truncatingIfNeeded: bar) &* 0x9E37_79B9_7F4A_7C15
+        let rate = shakeRate * (0.8 + 0.4 * unit(mix(seed ^ 0xA5)))
+        let offset = unit(mix(seed ^ 0x5A))
+        let epoch = Int64((elapsed * rate + offset).rounded(.down))
+        let value = unit(mix(seed ^ UInt64(bitPattern: epoch) &* 0xBF58_476D_1CE4_E5B9))
+        return 1 + shakeDepth * (2 * value - 1)
+    }
+
     /// Fallback varied voice bands when only a scalar microphone level (dB) is available
     /// (for example during a warm session routed through `AVAudioRecorder`).
     static func fallbackLevels(fromDecibels db: Float, elapsed: Double, reduceMotion: Bool) -> [Double] {
@@ -224,6 +239,18 @@ nonisolated enum DictationWaveformShaper {
 
     private static func clamp(_ value: Double) -> Double {
         min(max(value, 0), 1)
+    }
+
+    /// SplitMix64 finalizer.
+    private static func mix(_ value: UInt64) -> UInt64 {
+        var z = value &+ 0x9E37_79B9_7F4A_7C15
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+
+    private static func unit(_ value: UInt64) -> Double {
+        Double(value >> 11) / Double(1 << 53)
     }
 
     private static func gate(_ value: Double, threshold: Double) -> Double {

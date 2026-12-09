@@ -97,6 +97,16 @@ nonisolated struct ShiftStateMachine: Equatable, Sendable {
     mutating func reset() {
         self = ShiftStateMachine()
     }
+
+    /// Caps lock turned on or off by the keyboard rather than a press: a selection all in
+    /// capitals shows it on (`FullKeyboardEngine+SelectionCase`). Off leaves auto-capitalization
+    /// to the next refresh.
+    mutating func setLocked(_ locked: Bool) {
+        guard !isHeld else { return }
+        isAutomatic = false
+        lastTapDown = nil
+        state = locked ? .locked : .off
+    }
 }
 
 nonisolated enum AutoCapitalization {

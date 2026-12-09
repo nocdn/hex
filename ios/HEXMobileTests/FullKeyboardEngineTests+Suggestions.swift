@@ -353,12 +353,12 @@ extension FullKeyboardEngineTests {
             XCTAssertEqual(done.frame.midY, cancel.frame.midY)
             if onLeft {
                 XCTAssertEqual(done.frame.midX, panel.controlInset, accuracy: 0.5)
-                XCTAssertEqual(well.frame.minX, done.frame.maxX + 8, accuracy: 0.5)
-                XCTAssertEqual(well.frame.maxX, cancel.frame.minX - 8, accuracy: 0.5)
+                XCTAssertEqual(well.frame.minX, done.frame.maxX + HexKeyRecordingPanel.waveformGap, accuracy: 0.5)
+                XCTAssertEqual(well.frame.maxX, cancel.frame.minX - HexKeyRecordingPanel.waveformGap, accuracy: 0.5)
             } else {
                 XCTAssertEqual(done.frame.midX, 393 - panel.controlInset, accuracy: 0.5)
-                XCTAssertEqual(well.frame.minX, cancel.frame.maxX + 8, accuracy: 0.5)
-                XCTAssertEqual(well.frame.maxX, done.frame.minX - 8, accuracy: 0.5)
+                XCTAssertEqual(well.frame.minX, cancel.frame.maxX + HexKeyRecordingPanel.waveformGap, accuracy: 0.5)
+                XCTAssertEqual(well.frame.maxX, done.frame.minX - HexKeyRecordingPanel.waveformGap, accuracy: 0.5)
             }
         }
     }

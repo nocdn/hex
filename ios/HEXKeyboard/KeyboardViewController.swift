@@ -396,6 +396,8 @@ final class KeyboardViewController: UIInputViewController {
     override func selectionDidChange(_ textInput: UITextInput?) {
         super.selectionDidChange(textInput)
         fullKeyboard?.engine.commitHangulIfHostMoved()
+        // A selection all in capitals shows caps lock on (`FullKeyboardEngine+SelectionCase`).
+        fullKeyboard?.engine.syncSelectionCase(ownEdit: false)
     }
 
     // MARK: - Record typing logs

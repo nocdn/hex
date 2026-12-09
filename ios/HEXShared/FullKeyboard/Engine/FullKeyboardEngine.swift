@@ -10,6 +10,9 @@ final class FullKeyboardEngine {
     /// Apple's callout replaces the key's pop-up about 382 ms after it appeared (iOS 27.2, 60 fps
     /// recordings); Hex's took 420 at 0.4 s, a frame later to show.
     static let accentHoldDelay: TimeInterval = 0.36
+    /// The emoji key opens your recent emoji sooner than a letter its accents: nothing types
+    /// on it mid-word, so a quick hold can't be a slow tap on a letter.
+    static let emojiHoldDelay: TimeInterval = 0.22
     /// How far below the held key's middle a finger lets go to close the callout untyped.
     static let accentCancelDrop: CGFloat = 57.5
     static let accentSlop: CGFloat = 10
@@ -327,6 +330,7 @@ final class FullKeyboardEngine {
         LearnedWordsStore.beginSession()
         retroactiveRepair.resetForField()
         autocorrect.forgetCorrection()
+        selectionCase = SelectionCaseState()
         adaptiveTouch?.beginSession()
         syncAdaptiveField()
         cancelAllTouches()
@@ -344,6 +348,7 @@ final class FullKeyboardEngine {
             let alreadyRefreshed = hostShadow?.refreshedSuggestions == true
             settleTypingContext()
             autocorrect.hostDidChange(beforeInput: typingContext)
+            syncSelectionCase(ownEdit: true)
             if !alreadyRefreshed {
                 refreshAutoCapitalization()
                 refreshSuggestions()
@@ -363,6 +368,7 @@ final class FullKeyboardEngine {
         syncAdaptiveField()
         adaptiveTouch?.forget()
         autocorrect.hostDidChange(beforeInput: typingContext)
+        syncSelectionCase(ownEdit: false)
         refreshAutoCapitalization()
         refreshSuggestions()
         trackpadFieldChanged()
@@ -656,7 +662,9 @@ final class FullKeyboardEngine {
         switch key.kind {
         case .shift:
             if !capsLockHolds {
+                let was = shift.state
                 shift.shiftDown(now: clock())
+                shiftChangedCaseOfSelection(from: was)
             }
             logState("shift_key")
         case .delete:
@@ -1214,6 +1222,8 @@ final class FullKeyboardEngine {
 
     var finishedWord: FinishedWord?
     var retroactiveRepair = RetroactiveWordRepair.State()
+    /// Caps lock on a selection (`FullKeyboardEngine+SelectionCase`).
+    var selectionCase = SelectionCaseState()
     /// Labs › Smart context autocorrect (`FullKeyboardEngine+NeuralLM`).
     var neuralTyping = NeuralTyping()
     /// A word typed as it is that may be your own, until the next word shows it stood
@@ -1232,6 +1242,21 @@ final class FullKeyboardEngine {
            let undone = autocorrect.consumeDismantledRetype(beforeInput: before) {
             typingLog?.edit("autocorrect_undo", [TypingLogField("revertedVia", .string("retype"))])
             for change in undone {
+                learning?.record(.undone, typed: change.to, final: change.from, language: change.language?.rawValue)
+            }
+            return false
+        }
+        // Edited back to what you typed some other way (part of it erased and retyped, or
+        // later): the same as the Undo pill, so it isn't corrected again.
+        if field.takesWords, target.autocorrectionType != .no,
+           let edited = autocorrect.consumeEditedBack(beforeInput: before) {
+            typingLog?.edit("autocorrect_undo", [TypingLogField("revertedVia", .string("edit"))])
+            for change in edited.changes {
+                if change.isRetroactiveRevision {
+                    retroactiveRepair.suppress(wrong: change.from, right: change.to)
+                } else {
+                    autocorrect.suppressAndKeep(change.from)
+                }
                 learning?.record(.undone, typed: change.to, final: change.from, language: change.language?.rawValue)
             }
             return false
