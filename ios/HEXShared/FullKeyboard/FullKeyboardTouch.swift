@@ -23,6 +23,10 @@ extension FullKeyboardEngine {
         var hasSlid = false
         /// True once another finger typed while this 123/#+= press was held (two-thumb chord).
         var typedWhileHeld = false
+        /// A held 123/#+= press resting on the other page's switch key (`updatePageHover`).
+        var pageHover: PageHover?
+        /// True while the finger still rests on the switch key that just turned the page.
+        var pageHoverSpent = false
         /// Touch-down timestamp when supplied by `KeyboardKeyPlaneView`.
         var downTime: TimeInterval?
         /// True once a spacebar press is held `trackpadHoldDelay` (`holdSpace`).
@@ -46,6 +50,11 @@ extension FullKeyboardEngine {
         /// A docked iPad key pulled down (`KeyboardFlicks`): how far its character has come, 0 to 1;
         /// nil until the finger goes down more than across.
         var flick: CGFloat?
+    }
+
+    struct PageHover: Equatable {
+        var layer: KeyboardLayer
+        var since: TimeInterval
     }
 
     /// A press that types the character key it slides onto: 123, ABC and #+= (with a page to

@@ -49,9 +49,12 @@ distributed evenly across the rounded bars so every bar moves with varied
 real-spectrum heights around a subtle balanced peak nearer the middle, falling
 back to varied voice-level bands when only scalar loudness is available). Each bar
 also shakes on its own clock, jumping to a new height ±30% about 17 times a second
-(`DictationWaveformShaper.shake`), so speech shimmers instead of gliding. The
-waveform keeps 16 pt clear of the ✕ and ✓ discs. While transcribing, Done
-dims again and a pulse crosses the waveform. A result inserted into the field
+(`DictationWaveformShaper.shake`), so speech shimmers instead of gliding. When speech
+stops the bars keep their last shape for half a second, then shrink to dots over
+1.6 s, still shaking (`DictationWaveformView.silenceHold`, `silenceFade`), so a pause
+between words doesn't flatten them. The waveform keeps 16 pt clear of the ✕ and ✓ discs. While transcribing, Done
+dims again and a pulse crosses the waveform, each bar rising a little more or less
+than its neighbours on each pass (`DictationWaveformShaper.pulseUnevenness`). A result inserted into the field
 crossfades directly to Undo dictation. Reduce Motion keeps the ring and waiting
 waveform still.
 
@@ -1574,6 +1577,14 @@ the page it came from. Letting go back on the page key types nothing and goes ba
 off the keys it types nothing and the page stays. Holding shift and sliding to a letter
 shows and types its capital. None of them is a swipe, and a slid-to key opens no
 accent menu (Apple's does after a hold).
+
+Holding 123 and resting on #+= turns to the symbols while the finger stays down, so a
+symbol there is one slide away; letting go on it types it and goes back to the letters,
+as from 123 (`FullKeyboardEngine+PageHover.swift`). Only a deliberate rest turns the page:
+the finger has to stay on the key's keycap, not the margin around it, for 0.1 s
+(`pageHoverDwell`), so a slide from 123 up to the symbols above crosses #+= without
+turning it. A light tick marks the turn. The symbols page's 123 key turns back the same
+way, once the finger has left it and rests on it again.
 
 ## Quick accents (full keyboard, Settings › Labs)
 

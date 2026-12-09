@@ -822,6 +822,9 @@ final class FullKeyboardEngine {
         // pop-up; over any other key, or off the keys, none does. Never a swipe: swipes start on
         // letters only.
         if Self.slidesToType(touch) {
+            let hovered = touch.pageHover
+            updatePageHover(&touch, at: point)
+            if touch.pageHover != hovered { onChange?() }
             let next = slideTarget(for: touch, at: point)
             if next?.kind != touch.slideKey?.kind {
                 touch.slideKey = next

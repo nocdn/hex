@@ -130,6 +130,65 @@ final class DictationWaveformTests: XCTestCase {
         XCTAssertLessThan(together, 60)
     }
 
+    func testSilenceHoldsTheBarsThenShrinksThemSlowlyToDots() throws {
+        var currentLevels: [Double]? = nil
+        let view = DictationWaveformView(loudness: { -62 }, spectrum: { _ in currentLevels })
+        view.frame = CGRect(x: 0, y: 0, width: 288, height: 30)
+        view.layoutIfNeeded()
+        view.phase = .recording
+        let dot: CGFloat = 2.65
+        func mean() -> CGFloat {
+            let heights = view.debugBarHeights
+            return heights.reduce(0, +) / CGFloat(heights.count)
+        }
+
+        let analyzer = try XCTUnwrap(DictationSpectrumAnalyzer(sampleRate: 16_000))
+        currentLevels = analyzer.levels(from: voiceSamples(sampleRate: 16_000, count: analyzer.fftSize))
+        let t0 = CACurrentMediaTime() + 1
+        var frame = 0
+        func run(until seconds: Double) {
+            while Double(frame) / 60 < seconds {
+                frame += 1
+                view.redraw(at: t0 + Double(frame) / 60)
+            }
+        }
+        run(until: 0.3)
+        let speaking = mean() - dot
+        XCTAssertGreaterThan(speaking, 5)
+
+        // Speech stops: a pause between words keeps the bars up…
+        currentLevels = Array(repeating: 0, count: DictationSpectrumAnalyzer.bandCount)
+        run(until: 0.7)
+        XCTAssertGreaterThan(mean() - dot, speaking * 0.7, "a short pause keeps the bars up")
+        // …a longer silence shrinks them gradually…
+        run(until: 1.6)
+        let fading = mean() - dot
+        XCTAssertGreaterThan(fading, 0.5, "still shrinking a second after speech")
+        XCTAssertLessThan(fading, speaking * 0.9)
+        // …and about two seconds in they rest as dots.
+        run(until: 0.3 + DictationWaveformView.silenceHold + DictationWaveformView.silenceFade + 0.4)
+        XCTAssertTrue(view.debugBarHeights.allSatisfy { abs($0 - dot) < 0.01 })
+
+        // Speaking again lifts them straight away.
+        currentLevels = analyzer.levels(from: voiceSamples(sampleRate: 16_000, count: analyzer.fftSize))
+        run(until: 3.0)
+        XCTAssertGreaterThan(mean() - dot, speaking * 0.6)
+        view.tearDown()
+    }
+
+    func testTheTranscribingPulseIsALittleUneven() {
+        // Fixed through a pass, different from bar to bar and from pass to pass.
+        XCTAssertEqual(
+            DictationWaveformShaper.pulseUnevenness(bar: 4, pass: 9),
+            DictationWaveformShaper.pulseUnevenness(bar: 4, pass: 9)
+        )
+        let bars = (0..<50).map { DictationWaveformShaper.pulseUnevenness(bar: $0, pass: 3) }
+        XCTAssertTrue(bars.allSatisfy { $0 >= 0.55 && $0 <= 1.15 })
+        XCTAssertGreaterThan((bars.max() ?? 0) - (bars.min() ?? 0), 0.3, "neighbours differ")
+        let passes = (0..<20).map { DictationWaveformShaper.pulseUnevenness(bar: 4, pass: $0) }
+        XCTAssertGreaterThan(Set(passes).count, 15, "each pass is uneven its own way")
+    }
+
     func testAudioSpectrumEmitsOverlappedSubFramesAndExpiresWhenStale() throws {
         let spectrum = DictationAudioSpectrum()
         spectrum.configure(sampleRate: 16_000)

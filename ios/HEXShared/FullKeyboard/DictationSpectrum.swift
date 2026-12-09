@@ -207,6 +207,13 @@ nonisolated enum DictationWaveformShaper {
         return 1 + shakeDepth * (2 * value - 1)
     }
 
+    /// How tall a bar stands in one pass of the transcribing pulse (`0.55...1.15` of the
+    /// pulse's height), so the travelling peak is a little uneven. Fixed for the whole pass.
+    static func pulseUnevenness(bar: Int, pass: Int) -> Double {
+        let seed = UInt64(truncatingIfNeeded: bar) &* 0xD6E8_FEB8_6659_FD93
+        return 0.55 + 0.6 * unit(mix(seed ^ UInt64(bitPattern: Int64(pass)) &* 0x9E37_79B9_7F4A_7C15))
+    }
+
     /// Fallback varied voice bands when only a scalar microphone level (dB) is available
     /// (for example during a warm session routed through `AVAudioRecorder`).
     static func fallbackLevels(fromDecibels db: Float, elapsed: Double, reduceMotion: Bool) -> [Double] {

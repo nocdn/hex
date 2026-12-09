@@ -484,24 +484,8 @@ final class AccentCalloutView: UIView {
         context.setFillColor(palette.bubbleFill.cgColor)
         context.fillPath()
         context.restoreGState()
-        // The system cutout's lightening gradient only makes sense on the system look;
-        // a theme paints its own flat bubble.
-        if palette.theme == .automatic, palette.isDark {
-            // Apple's dark callout lightens toward its bottom, as its key pop-up does.
-            context.saveGState()
-            context.addPath(pill.cgPath)
-            context.clip()
-            let colors = [palette.bubbleFill.cgColor, UIColor(white: 0.33, alpha: 1).cgColor] as CFArray
-            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
-                context.drawLinearGradient(
-                    gradient,
-                    start: CGPoint(x: 0, y: menu.bubbleFrame.minY),
-                    end: CGPoint(x: 0, y: menu.bubbleFrame.maxY),
-                    options: []
-                )
-            }
-            context.restoreGState()
-        }
+        // Flat, unlike Apple's dark callout, which lightens toward its bottom: under the
+        // selected option's grey square that read as a gradient on the selection itself.
 
         for (idx, option) in menu.options.enumerated() {
             let cell = menu.cellFrames[idx]

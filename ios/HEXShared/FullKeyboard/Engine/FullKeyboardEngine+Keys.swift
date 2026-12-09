@@ -107,9 +107,20 @@ extension FullKeyboardEngine {
         layout.hitTest(pointOnKeys(point))?.kind
     }
 
-    /// The kinds of every key a finger holds down now, its slide's key too.
+    /// The kinds of every key a finger holds down now, its slide's key too. A held 123 that
+    /// rested its way onto another page (`completePageHover`) no longer presses its own kind,
+    /// which there names the switch key back; a page switch key the finger rests on shows pressed.
     var pressedKinds: Set<KeyKind> {
-        Set(touches.values.flatMap { touch in [touch.key.kind] + (touch.slideKey.map { [$0.kind] } ?? []) })
+        Set(touches.values.flatMap { touch -> [KeyKind] in
+            var kinds = [touch.key.kind] + (touch.slideKey.map { [$0.kind] } ?? [])
+            if touch.returnLayer != nil, case .layerSwitch(let page) = touch.key.kind, page != layerState.layer {
+                kinds.removeFirst()
+            }
+            if touch.pageHover != nil, let under = layout.hitTest(touch.point), case .layerSwitch = under.kind {
+                kinds.append(under.kind)
+            }
+            return kinds
+        })
     }
 
     /// A key's label as the keys read it: upper case on the letters page with shift on, and the

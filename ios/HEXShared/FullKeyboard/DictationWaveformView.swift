@@ -1,8 +1,9 @@
 import UIKit
 
-/// A row of rounded bars. A pulse travels along it during preparation and
-/// transcription. While recording, every bar moves with live voice spectrum variation
-/// around a subtle balanced peak nearer the middle, with a quick per-bar shake.
+/// A row of rounded bars. A slightly uneven pulse travels along it during preparation
+/// and transcription. While recording, every bar moves with live voice spectrum variation
+/// around a subtle balanced peak nearer the middle, with a quick per-bar shake, and
+/// shrinks back to dots slowly once speech stops.
 @MainActor
 final class DictationWaveformView: UIView {
     private static let barWidth: CGFloat = 2.65
@@ -13,6 +14,11 @@ final class DictationWaveformView: UIView {
     private static let reducedAttackTimeConstant = 0.08
     private static let reducedReleaseTimeConstant = 0.20
     private static let settleThreshold = 0.004
+    /// After speech stops, the bars keep their last shape this long (s) at full height…
+    static let silenceHold = 0.5
+    /// …then shrink to dots over this long (s), still shaking.
+    static let silenceFade = 1.6
+    private static let pulsePeriod = 0.74
 
     var palette = FullKeyboardPalette(isDark: false) {
         didSet { if palette != oldValue { colorBars() } }
@@ -23,6 +29,8 @@ final class DictationWaveformView: UIView {
             startedAt = CACurrentMediaTime()
             lastFrameAt = nil
             level = 0
+            silenceStartedAt = nil
+            silenceShape = []
             for index in displayedHeights.indices { displayedHeights[index] = 0 }
             syncDisplayLink()
             redraw()
@@ -44,6 +52,8 @@ final class DictationWaveformView: UIView {
     private var displayLink: CADisplayLink?
     private var startedAt = CACurrentMediaTime()
     private var lastFrameAt: CFTimeInterval?
+    private var silenceStartedAt: CFTimeInterval?
+    private var silenceShape: [Double] = []
     private let usesDemoVoice = ProcessInfo.processInfo.arguments.contains("--snap-state")
     private(set) var level: CGFloat = 0
     private(set) var pulsePosition: CGFloat = -1
@@ -134,7 +144,8 @@ final class DictationWaveformView: UIView {
         guard !bars.isEmpty else { return }
         let elapsed = max(0, time - startedAt) / MotionDebug.slow
         let waiting = phase == .starting || phase == .processing
-        pulsePosition = waiting && !reduceMotion ? CGFloat((elapsed / 0.74).truncatingRemainder(dividingBy: 1)) : -1
+        let sweeps = elapsed / Self.pulsePeriod
+        pulsePosition = waiting && !reduceMotion ? CGFloat(sweeps.truncatingRemainder(dividingBy: 1)) : -1
         if phase == .recording {
             updateSpectrum(at: time, elapsed: elapsed)
         }
@@ -150,7 +161,10 @@ final class DictationWaveformView: UIView {
                 let distance = abs(progress - pulsePosition)
                 let pulse = pulsePosition < 0 ? 0 : max(0, 1 - min(distance, 1 - distance) / 0.19)
                 let packet = pulse * pulse * (3 - 2 * pulse)
-                bar.bounds = CGRect(x: 0, y: 0, width: width, height: width + 6.5 * packet)
+                // The pass that reaches this bar nearest now, so its height holds through it.
+                let pass = Int((sweeps - Double(progress)).rounded())
+                let uneven = CGFloat(DictationWaveformShaper.pulseUnevenness(bar: i, pass: pass))
+                bar.bounds = CGRect(x: 0, y: 0, width: width, height: width + 6.5 * packet * uneven)
                 bar.opacity = Float(0.37 + 0.63 * packet)
             } else {
                 let activity = phase == .recording && i < displayedHeights.count ? displayedHeights[i] : 0
@@ -180,11 +194,25 @@ final class DictationWaveformView: UIView {
             )
         }
 
-        let targets = DictationWaveformShaper.shape(
+        var targets = DictationWaveformShaper.shape(
             levels: rawLevels,
             barCount: bars.count,
             reduceMotion: reduceMotion
         )
+        // Silence: hold the last shape, then shrink it slowly to dots.
+        if targets.allSatisfy({ $0 == 0 }) {
+            if silenceStartedAt == nil {
+                silenceStartedAt = elapsed
+                silenceShape = displayedHeights
+            }
+            let quiet = elapsed - (silenceStartedAt ?? elapsed)
+            let x = min(1, max(0, (quiet - Self.silenceHold) / Self.silenceFade))
+            let remaining = 1 - x * x * (3 - 2 * x)
+            targets = silenceShape.map { $0 * remaining }
+        } else {
+            silenceStartedAt = nil
+            silenceShape = []
+        }
         let attackTau = reduceMotion ? Self.reducedAttackTimeConstant : Self.attackTimeConstant
         let releaseTau = reduceMotion ? Self.reducedReleaseTimeConstant : Self.releaseTimeConstant
 

@@ -36,6 +36,8 @@ final class KeyboardKeyPlaneView: UIView {
     private(set) var deleteSwipe: DeleteWordSwipe?
     /// Each held key's pending hold: a letter's accents, or the space bar's trackpad.
     private var accentHoldWork: [Int: DispatchWorkItem] = [:]
+    /// A held 123/#+= finger's pending page turn, by when its rest began.
+    private var pageHoverWork: [Int: (work: DispatchWorkItem, since: TimeInterval)] = [:]
     /// Function keys just tapped, still drawn shaded (`functionLinger`).
     private var lingeringFunctionKinds: Set<KeyKind> = []
     private var functionLingerWork: [KeyKind: DispatchWorkItem] = [:]
@@ -749,10 +751,32 @@ final class KeyboardKeyPlaneView: UIView {
         if let swipe = deleteSwipe, swipe.touchID == id, swipe.move(to: sample.point.x) {
             stopDeleteRepeat()
         }
+        syncPageHoverTimer(for: id)
+    }
+
+    /// Arms the held 123/#+= finger's page turn while it rests on the other page's key.
+    private func syncPageHoverTimer(for id: Int) {
+        guard let touch = engine.touches[id], let hover = touch.pageHover, !touch.pageHoverSpent else {
+            pageHoverWork.removeValue(forKey: id)?.work.cancel()
+            return
+        }
+        if pageHoverWork[id]?.since == hover.since { return }
+        pageHoverWork.removeValue(forKey: id)?.work.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.pageHoverWork.removeValue(forKey: id)
+                self.engine.completePageHover(forTouch: id)
+            }
+        }
+        pageHoverWork[id] = (work, hover.since)
+        let delay = max(0, hover.since + FullKeyboardEngine.pageHoverDwell - engine.clock())
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     func ended(id: Int, sample: TypingLogTouchSample) {
         cancelAccentTimer(for: id)
+        pageHoverWork.removeValue(forKey: id)?.work.cancel()
         if let swipe, swipe.owns(id) {
             typingLog?.touch(.ended, id: id, sample: sample, key: nil, under: engine.layout.hitTest(sample.point))
             swipe.ended(id: id, at: sample.point, time: sample.timestamp)
@@ -876,6 +900,7 @@ final class KeyboardKeyPlaneView: UIView {
 
     func cancelled(id: Int, sample: TypingLogTouchSample) {
         cancelAccentTimer(for: id)
+        pageHoverWork.removeValue(forKey: id)?.work.cancel()
         if let swipe, swipe.owns(id) {
             typingLog?.touch(.cancelled, id: id, sample: sample, key: nil, under: engine.layout.hitTest(sample.point))
             swipe.cancelled(id: id)
@@ -897,6 +922,8 @@ final class KeyboardKeyPlaneView: UIView {
         touchIDs.removeAll()
         for work in accentHoldWork.values { work.cancel() }
         accentHoldWork.removeAll()
+        for pending in pageHoverWork.values { pending.work.cancel() }
+        pageHoverWork.removeAll()
         stopDeleteRepeat()
         deleteSwipe?.finish()
         deleteSwipe = nil
