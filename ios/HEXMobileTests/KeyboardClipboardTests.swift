@@ -118,21 +118,23 @@ final class KeyboardClipboardTests: XCTestCase {
         XCTAssertEqual(opened, [KeyboardLaunchRequest.pasteSettings.url])
     }
 
-    func testCodeFromMessagesNeedsApplesKeyboard() {
+    /// This fork shows no Code from Messages chip: a code field offers only Paste, with a fresh copy.
+    func testCodeFieldsOfferNoCodeFromMessages() {
         let pasteboard = UIPasteboard.withUniqueName()
         defer { UIPasteboard.remove(withName: pasteboard.name) }
         let tracker = KeyboardClipboardTracker(defaults: defaults)
-        func offer(appleKeyboard: Bool) -> KeyboardClipboardOffer? {
+        func offer(_ keyboardType: UIKeyboardType, _ autocorrection: UITextAutocorrectionType) -> KeyboardClipboardOffer? {
             tracker.offer(
-                textContentType: .oneTimeCode, keyboardType: .numberPad, autocorrectionType: .default, fieldIsEmpty: true,
-                hasFullAccess: true, appleKeyboardRoute: { _ in appleKeyboard ? .next : nil }, pasteboard: pasteboard
+                textContentType: .oneTimeCode, keyboardType: keyboardType, autocorrectionType: autocorrection, fieldIsEmpty: true,
+                hasFullAccess: true, appleKeyboardRoute: { _ in .next }, pasteboard: pasteboard
             )
         }
-        XCTAssertEqual(offer(appleKeyboard: true), .code(canPaste: false))
-        XCTAssertNil(offer(appleKeyboard: false), "Hex and Emoji only: the next keyboard gets no code (TestFlight build 56)")
+        for (keyboard, autocorrection) in [(UIKeyboardType.numberPad, UITextAutocorrectionType.default), (.default, .yes), (.default, .no)] {
+            XCTAssertNil(offer(keyboard, autocorrection))
+        }
         pasteboard.string = "482913"
-        XCTAssertEqual(offer(appleKeyboard: true), .code(canPaste: true))
-        XCTAssertEqual(offer(appleKeyboard: false), .paste, "a copied code still pastes")
+        XCTAssertEqual(offer(.numberPad, .default), .paste, "a copied code still pastes")
+        XCTAssertEqual(offer(.default, .yes), .paste)
         XCTAssertEqual(
             tracker.offer(
                 textContentType: nil, keyboardType: .default, autocorrectionType: .default, fieldIsEmpty: true,
@@ -142,24 +144,24 @@ final class KeyboardClipboardTests: XCTestCase {
         )
     }
 
-    /// Where Apple's keyboard is split (the Duo unfolded and upright) Code from Messages opens
-    /// iOS's keyboard list instead of switching: the switch to the next keyboard can end the host
+    /// Where Apple's keyboard is split (the Duo unfolded and upright) Passwords opens iOS's
+    /// keyboard list instead of switching: the switch to the next keyboard can end the host
     /// app there (TestFlight build 121), and the list's pick doesn't.
-    func testCodeFromMessagesOpensTheListWhereApplesKeyboardSplits() {
+    func testPasswordsOpensTheListWhereApplesKeyboardSplits() {
         let pasteboard = UIPasteboard.withUniqueName()
         defer { UIPasteboard.remove(withName: pasteboard.name) }
         let tracker = KeyboardClipboardTracker(defaults: defaults)
         func offer(canSwitch: Bool) -> KeyboardClipboardOffer? {
             tracker.offer(
-                textContentType: .oneTimeCode, keyboardType: .numberPad, autocorrectionType: .default, fieldIsEmpty: true,
+                textContentType: .username, keyboardType: .default, autocorrectionType: .default, fieldIsEmpty: true,
                 hasFullAccess: true, canSwitchKeyboard: canSwitch, appleKeyboardRoute: { _ in .next }, pasteboard: pasteboard
             )
         }
-        XCTAssertEqual(offer(canSwitch: true), .code(canPaste: false))
-        XCTAssertEqual(offer(canSwitch: false), .code(canPaste: false, opensList: true))
-        pasteboard.string = "482913"
-        XCTAssertEqual(offer(canSwitch: true), .code(canPaste: true))
-        XCTAssertEqual(offer(canSwitch: false), .code(canPaste: true, opensList: true), "a copied code still pastes")
+        XCTAssertEqual(offer(canSwitch: true), .passwords(canPaste: false))
+        XCTAssertEqual(offer(canSwitch: false), .passwords(canPaste: false, opensList: true))
+        pasteboard.string = "me@example.com"
+        XCTAssertEqual(offer(canSwitch: true), .passwords(canPaste: true))
+        XCTAssertEqual(offer(canSwitch: false), .passwords(canPaste: true, opensList: true), "a copy still pastes")
         XCTAssertEqual(FullKeyboardView(model: KeyboardViewModel(), target: FixtureTextTarget()).currentPosture, .phone, "an iPhone knows at once")
     }
 
@@ -179,14 +181,14 @@ final class KeyboardClipboardTests: XCTestCase {
             )
         }
         XCTAssertNil(offer(.default, .default), "a chat box with nothing copied: suggestions")
-        XCTAssertEqual(offer(.default, .yes), .code(canPaste: false), "Safari's autocomplete=one-time-code")
-        XCTAssertEqual(offer(.default, .no), .code(canPaste: false))
-        XCTAssertEqual(offer(.asciiCapableNumberPad, .default), .code(canPaste: false))
+        XCTAssertNil(offer(.default, .yes), "Safari's autocomplete=one-time-code: no Code from Messages")
+        XCTAssertNil(offer(.default, .no))
+        XCTAssertNil(offer(.asciiCapableNumberPad, .default))
         XCTAssertNil(offer(.numberPad, .default, empty: false), "typing a code by hand")
         pasteboard.string = "See you at 7"
         XCTAssertEqual(offer(.default, .default), .paste)
         XCTAssertNil(offer(.default, .default, empty: false), "after a word the strip suggests")
-        XCTAssertEqual(offer(.numberPad, .default), .code(canPaste: true))
+        XCTAssertEqual(offer(.numberPad, .default), .paste)
     }
 
     /// TestFlight build 147: a username field kept Hex, where nothing offers a saved login (iOS
@@ -270,12 +272,12 @@ final class KeyboardClipboardTests: XCTestCase {
                 }, pasteboard: pasteboard
             )
         }
-        XCTAssertEqual(offer(.default), .code(canPaste: false, opensList: true), "Safari's field with Emoji on")
-        XCTAssertEqual(offer(.numberPad), .code(canPaste: false))
-        XCTAssertEqual(offer(.default, fullAccess: false), .code(canPaste: false, opensList: true), "needs no Full Access")
+        // No Code from Messages in this fork: a code field offers only a fresh copy's Paste.
+        XCTAssertNil(offer(.default))
+        XCTAssertNil(offer(.numberPad))
         pasteboard.string = "482913"
-        XCTAssertEqual(offer(.default), .code(canPaste: true, opensList: true))
-        XCTAssertEqual(offer(.numberPad, fullAccess: false), .code(canPaste: false), "no Paste without Full Access")
+        XCTAssertEqual(offer(.default), .paste)
+        XCTAssertNil(offer(.numberPad, fullAccess: false), "no Paste without Full Access")
     }
 
     // MARK: - Settings › Labs › Keyboard › Clipboard history

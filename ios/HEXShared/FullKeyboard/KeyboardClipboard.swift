@@ -170,10 +170,9 @@ struct KeyboardClipboardTracker {
         guard fieldIsEmpty else { return nil }
         // Without Full Access a keyboard can't use the clipboard at all.
         let fresh = hasFullAccess && hasFreshCopy(pasteboard: pasteboard, now: now)
-        if Self.expectsCode(textContentType: textContentType, keyboardType: keyboardType, autocorrectionType: autocorrectionType),
-           let route = appleKeyboardRoute(Self.isNumberPad(keyboardType)) {
-            return .code(canPaste: fresh, opensList: route == .list || !canSwitchKeyboard)
-        }
+        // This fork offers no Code from Messages chip: chat boxes that mark themselves
+        // one-time-code with autocorrection set showed it all day, and with another keyboard
+        // on it could only open the keyboard list. A code field gets Paste with a fresh copy.
         if Self.expectsLogin(textContentType: textContentType), let route = appleKeyboardRoute(false) {
             return .passwords(canPaste: fresh, opensList: route == .list || !canSwitchKeyboard)
         }

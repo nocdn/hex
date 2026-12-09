@@ -93,18 +93,17 @@ while the bar shows the Full Access hint or a notice. A tap there does nothing,
 a slide cancels it, and a word's slot keeps its tap and its hold (Add to
 vocabulary). The bar's Paste is plain text on the words' line, and Undo dictation,
 Paste and Next keyboard centre on the keyboard's middle, not the strip's. Paste shows
-only while the field is empty, as Apple's keyboard offers a copy, and Code
-from Messages only in an empty one-time-code field with a number pad or with
-autocorrection set either way (as WebKit sets it on Safari's
-`autocomplete="one-time-code"`): a chat box that marks itself one-time-code
-keeps its suggestions. On a number pad, or with only Apple's keyboards
-beside Hex, it switches to the next keyboard; elsewhere (Emoji or another
-third-party keyboard on, where that switch lands on them about half the
-time) a tap opens iOS's keyboard list, as the globe's hold does, to pick
-Apple's. Where Apple's keyboard is split (the Duo unfolded and upright, where the
-switch can end the app) it always opens the list. It needs no Full Access, which only Paste does.
-**Passwords** (a key, and the word) shows the same way in an empty field iOS marks as a username,
-password or new password, by the same route: iOS offers saved logins (Passwords, and password
+only while the field is empty, as Apple's keyboard offers a copy. This fork shows no Code
+from Messages chip: iOS gives codes from Messages and Mail only to Apple's keyboard, so all the
+chip could do was lead there, and chat boxes that mark themselves one-time-code with
+autocorrection set showed it all the time; a code field gets Paste with a fresh copy, and the
+globe reaches Apple's keyboard. **Passwords** (a key, and the word) shows in an empty field iOS
+marks as a username, password or new password. On a number pad, or with only Apple's keyboards
+beside Hex, it switches to the next keyboard; elsewhere (Emoji or another third-party keyboard
+on, where that switch lands on them about half the time) a tap opens iOS's keyboard list, as the
+globe's hold does, to pick Apple's. Where Apple's keyboard is split (the Duo unfolded and
+upright, where the switch can end the app) it always opens the list. It needs no Full Access,
+which only Paste does. iOS offers saved logins (Passwords, and password
 managers' AutoFill extensions such as Bitwarden's) only in Apple's keyboard's bar. In practice
 Hex sees only web usernames (Safari's `autocomplete="username"`, iOS 26.5 and 27.2 simulators):
 iOS brings its own keyboard, with its Passwords bar, to a native `.username` field and to every
@@ -1190,8 +1189,7 @@ it takes the letter keys' edges. An iPad keeps the 123 page (not measured beside
 
 Nothing hands a number field to the next keyboard any more: before, where iOS asked Hex for a
 globe (Home-button iPhones, the Duo), a number pad switched to Apple's keyboard by itself, and
-elsewhere it got Hex's 123 page. The way to Apple's keyboard stays the globe, and Code from
-Messages in an empty one-time-code field, by its usual route. iOS never gives a third-party
+elsewhere it got Hex's 123 page. The way to Apple's keyboard stays the globe. iOS never gives a third-party
 keyboard a `.phonePad` (`inputmode="tel"`, `type="tel"`) or `.namePhonePad` field or a
 secure one (a PIN): it brings its own keyboard there, as it always did. `type="number"`
 asks for `.numbersAndPunctuation` and keeps the 123 page. The pad is a field kind of its own
