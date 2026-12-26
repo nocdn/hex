@@ -462,7 +462,12 @@ enum SettingsSnapshotFixture {
         keyboard.koreanKeyboard = on
         keyboard.dvorakPunctuation = on
         keyboard.commaPeriodKeys = on
+        keyboard.noCommaKey = on
+        keyboard.liveWords = on
+        keyboard.barTools = on
+        keyboard.holdSpaceDictates = on
         keyboard.quickAccents = on
+        keyboard.periodPunctuation = on
         keyboard.emojiShortcodes = on
         keyboard.emojiLettersUnderEmojiKey = on
         keyboard.keyboardThemesEnabled = false
@@ -500,6 +505,8 @@ enum SettingsSnapshotFixture {
         HinglishSettings().isEnabled = on
         GreeklishSettings().isEnabled = on
         TwoLanguageDictationSettings().isEnabled = on
+        ShowWhatGoesInSettings().isEnabled = on
+        ParakeetLiveWordsSettings().isEnabled = on
         VoiceIsolationSettings().isEnabled = on
         AdaptiveTouchSettings().isEnabled = on
         keyboard.adaptiveTouchHitTest = on

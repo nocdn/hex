@@ -36,7 +36,7 @@ extension FullKeyboardEngine {
             }
             return Array(filtered.prefix(2)) + [chip]
         }
-        return suggestions
+        return offeringTyped(suggestions)
     }
 
     /// The autocorrection the strip can undo now, and the text after it that the undo keeps:

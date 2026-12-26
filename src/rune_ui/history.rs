@@ -10,7 +10,7 @@
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use rune::{El, TextEdit, Tx, col, row, text};
-use rune_kit::{Select, SelectAppearance, TextInput};
+use rune_kit::{Select, SelectAppearance};
 
 use super::controls::{ButtonKind, Paint, button};
 use super::list_detail::{self as ld, Item};
@@ -22,20 +22,24 @@ use crate::history::stats::{AppCount, DayCount, HistoryStats, ProfileOutputTime}
 use crate::history::{History, HistoryEntry, HistoryKind, HistoryRetention, Transcript};
 use crate::transcription::models::TranscriptionModelId;
 
+mod actions;
 mod audio;
+pub(super) mod dispatch;
 mod heatmap;
+mod ocr_prompt;
 mod selection;
 mod stats;
-#[cfg(all(target_os = "macos", hex_capture))]
+#[cfg(hex_capture)]
 pub(super) mod unified;
 
 pub(super) use self::audio::AudioCopy;
 use self::audio::copy_audio;
 pub(super) use self::stats::modal as stats_modal;
+use super::output::preview;
 
 #[derive(Default)]
 pub(super) struct HistoryPane {
-    #[cfg(all(target_os = "macos", hex_capture))]
+    #[cfg(hex_capture)]
     pub(super) unified: unified::Pane,
     store: Option<History>,
     pub(super) entries: Vec<HistoryEntry>,
@@ -75,6 +79,11 @@ pub(super) struct HistoryPane {
     pub(super) pending: Option<Pending>,
     /// The version whose Copy was pressed last: entry and index.
     pub(super) version_copied: Option<(u64, usize)>,
+    /// Labs › History actions: the entry whose Compare view is open.
+    pub(super) compare: Option<u64>,
+    /// Labs › History actions: the entry whose transformed copy landed, and
+    /// the mode that made it.
+    pub(super) transformed: Option<(u64, String)>,
     /// Labs › Keep recordings: the entry playing through the output, if one
     /// started from the card.
     pub(super) playback: Option<Playback>,
@@ -122,7 +131,7 @@ impl HistoryPane {
     /// The host's store; `None` when it could not open one.
     pub(super) fn shared(store: Option<History>) -> Self {
         Self {
-            #[cfg(all(target_os = "macos", hex_capture))]
+            #[cfg(hex_capture)]
             unified: unified::Pane::live(),
             error: store
                 .is_none()
@@ -169,9 +178,20 @@ impl HistoryPane {
         }
     }
 
+    pub(super) fn cancel_clear(&mut self, tx: &mut Tx) -> bool {
+        let armed = std::mem::take(&mut self.clear_armed);
+        if armed {
+            tx.focus("history-clear", tx.focus_visible());
+        }
+        armed
+    }
+
     /// Escape or Cancel: Delete… stops asking and returns focus to it.
     pub(super) fn cancel_delete(&mut self, tx: &mut Tx) -> bool {
-        if self.delete_armed.take().is_some() {
+        if std::mem::take(&mut self.selection.delete_armed) {
+            tx.focus("history-selection-delete", tx.focus_visible());
+            true
+        } else if self.delete_armed.take().is_some() {
             tx.focus("history-delete", tx.focus_visible());
             true
         } else {
@@ -290,6 +310,25 @@ impl HistoryPane {
         self.entries.iter().find(|entry| entry.id == id)
     }
 
+    /// Labs › History actions: entry `id`'s original transcript rewritten by
+    /// `mode`, handed to `copy`; false when the entry is gone. History keeps
+    /// what it stored: this only copies text out.
+    pub(super) fn transform_into(
+        &mut self,
+        id: u64,
+        mode_name: &str,
+        mode: &crate::app_settings::DictationMode,
+        copy: impl FnOnce(String),
+    ) -> bool {
+        let Some(entry) = self.entries.iter().find(|entry| entry.id == id) else {
+            return false;
+        };
+        let text = preview(mode, &entry.raw_text);
+        copy(text);
+        self.transformed = Some((id, mode_name.to_string()));
+        true
+    }
+
     /// Whether row `id` draws as selected: the one entry, or any of several.
     pub(super) fn is_selected(&self, id: u64) -> bool {
         self.selected == Some(id) || self.selection.contains(id)
@@ -306,6 +345,7 @@ impl HistoryPane {
                     kind,
                     raw_text: raw.into(),
                     final_text: final_text.into(),
+                    ocr_prompt: None,
                     application: app.map(str::to_owned),
                     processing: None,
                     audio_ms: 4200,
@@ -750,8 +790,8 @@ pub(super) fn poll(ui: &mut Ui) -> bool {
 
 /// The header's actions and the list + detail body.
 pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
-    #[cfg(all(target_os = "macos", hex_capture))]
-    if ui.history.unified.enabled {
+    #[cfg(hex_capture)]
+    if dispatch::use_unified(ui, p) {
         return unified::view(ui, p, layer);
     }
     let pane = &ui.history;
@@ -782,7 +822,10 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
             while let Some((index, (entry, selected))) = rows.next() {
                 let id = entry.id;
                 let mut meta = tr(entry.kind.label()).to_string();
-                if let Some(application) = &entry.application {
+                if entry.cancelled {
+                    meta.push_str(" · ");
+                    meta.push_str(tr("Cancelled"));
+                } else if let Some(application) = &entry.application {
                     meta.push_str(" · ");
                     meta.push_str(application);
                 }
@@ -815,13 +858,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
                 );
                 selected_above = selected;
             }
-            let search = TextInput::new(&pane.search)
-                .placeholder(tr("Search history"))
-                .width(None)
-                .leading_icon(p.k.glyph.search)
-                .on_edit(|ui: &mut Ui| &mut ui.history.search)
-                .build(p.k)
-                .key("history-search");
+            let search = dispatch::search_field(ui, p);
             let column = ld::list_column(p, search, "history-scroll", list);
             ld::body(p, "history-body", column, detail(ui, p, layer))
         }
@@ -841,31 +878,37 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
 /// What Clear all is called: its row's title, and the button that confirms
 /// it. With annotations in the list too, it says it clears only dictations.
 pub(super) fn clear_labels(ui: &Ui) -> (&'static str, &'static str) {
-    #[cfg(all(target_os = "macos", hex_capture))]
-    if ui.history.unified.enabled {
-        let label = tr("Clear dictation history");
-        return (label, label);
-    }
-    let _ = ui;
-    let label = tr("Clear all history");
-    (label, label)
+    dispatch::clear_labels(ui)
 }
 
-/// The header's actions: Stats, with Labs › Dictation stats. How long
-/// History keeps things is a setting, in General › History.
+/// History links to its single retention control, including when it is off.
 fn header_actions(ui: &Ui, p: Paint) -> Vec<El> {
+    let mut actions = Vec::new();
     if ui.settings.labs.history_stats && ui.history.has_stats() {
-        return vec![button(
+        actions.push(button(
             p,
             "history-stats-open",
             tr("Stats"),
             ButtonKind::Secondary,
-            |ui: &mut Ui, _| {
-                ui.open_modal(Modal::HistoryStats);
-            },
-        )];
+            |ui: &mut Ui, _| ui.open_modal(Modal::HistoryStats),
+        ));
     }
-    Vec::new()
+    actions.push(
+        button(
+            p,
+            "history-settings",
+            tr("Retention"),
+            ButtonKind::Secondary,
+            |ui: &mut Ui, tx| {
+                ui.select_pane(Pane::General, tx);
+                tx.scroll_into_view("history-retention-row");
+                tx.focus("history-retention-row", true);
+            },
+        )
+        .label(tr("History retention"))
+        .help(tr("History retention")),
+    );
+    actions
 }
 
 /// Copy as an icon: a row's hover action, or the card's.
@@ -994,14 +1037,22 @@ fn detail(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         facts.push((tr("Speech model"), model, None));
     }
     facts.push((tr("Latency"), latency, Some(timings)));
-    let mut body = col().key("detail-body").gap(20.0).child(
-        text(entry.final_text.clone())
-            .key("final")
-            .font(p.k.ty.body)
-            .color(p.text())
-            .wrap(),
-    );
-    if entry.raw_text.trim() != entry.final_text.trim() {
+    // Labs › History actions: the same entry, cleaned beside its original.
+    let changed = entry.raw_text.trim() != entry.final_text.trim();
+    let comparing = crate::labs::history_actions() && changed && pane.compare == Some(id);
+    let mut body = col().key("detail-body").gap(20.0);
+    if comparing {
+        body = body.child(actions::compare(p, entry));
+    } else {
+        body = body.child(
+            text(entry.final_text.clone())
+                .key("final")
+                .font(p.k.ty.body)
+                .color(p.text())
+                .wrap(),
+        );
+    }
+    if changed && !comparing {
         body = body.child(
             col()
                 .key("raw")
@@ -1016,12 +1067,18 @@ fn detail(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
                 ),
         );
     }
+    if let Some(prompt) = entry.ocr_prompt.as_deref() {
+        body = body.child(ocr_prompt::section(p, prompt));
+    }
     body = body.child(ld::facts(p, facts));
     if ui.settings.labs.keep_recordings && entry.has_recording() {
         body = body.child(again_section(ui, p, id, layer));
     }
     if ui.settings.labs.keep_recordings && !entry.versions.is_empty() {
         body = body.child(versions_section(ui, p, entry));
+    }
+    if crate::labs::history_actions() && !ui.settings.dictation_processing.modes.is_empty() {
+        body = body.child(actions::transform(ui, p, id, layer));
     }
     let armed = pane.delete_armed == Some(id);
     let mut actions = Vec::new();
@@ -1048,6 +1105,27 @@ fn detail(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
             ))
     });
     if !armed {
+        // Labs › History actions: the cleaned text beside the transcript it
+        // started from.
+        if crate::labs::history_actions() && changed {
+            actions.push(button(
+                p,
+                "history-compare",
+                if comparing {
+                    tr("Hide compare")
+                } else {
+                    tr("Compare")
+                },
+                ButtonKind::Secondary,
+                move |ui: &mut Ui, _| {
+                    ui.history.compare = if ui.history.compare == Some(id) {
+                        None
+                    } else {
+                        Some(id)
+                    };
+                },
+            ));
+        }
         actions.push(copy_action(ui, p, id, false));
         actions.push(ld::ghost_icon(
             p,
@@ -1304,7 +1382,7 @@ fn language_row(ui: &Ui, p: Paint, pending: &Pending, layer: &mut Vec<El>) -> El
             }
         })
         .build(p.k, layer)
-        .on_press_tx(super::controls::revealing_press(
+        .on_press(super::controls::revealing_press(
             open,
             "again-language-content".into(),
             chosen,
@@ -1410,6 +1488,35 @@ mod tests {
     use super::*;
     use crate::history::{HistoryDraft, HistoryStore};
 
+    /// Labs › History actions: Transform and copy hands the mode's version of
+    /// the original transcript to the clipboard and leaves the entry exactly
+    /// as History stored it.
+    #[test]
+    fn transforming_an_entry_copies_it_and_leaves_history_alone() {
+        let mut pane = HistoryPane::fixture();
+        let id = pane.entries[0].id;
+        let raw = pane.entries[0].raw_text.clone();
+        let final_text = pane.entries[0].final_text.clone();
+        let mode = crate::app_settings::DictationMode {
+            name: "Lower".into(),
+            transformations: vec!["lowercase".into()],
+            ..Default::default()
+        };
+        let mut copied = None;
+        assert!(pane.transform_into(id, "Lower", &mode, |text| copied = Some(text)));
+        assert_eq!(copied, Some(raw.to_lowercase()));
+        assert_eq!(pane.entries[0].raw_text, raw, "the original stays");
+        assert_eq!(
+            pane.entries[0].final_text, final_text,
+            "the saved text stays"
+        );
+        assert_eq!(pane.transformed, Some((id, "Lower".into())));
+        // An entry that isn't there copies nothing.
+        let mut none = None;
+        assert!(!pane.transform_into(u64::MAX, "Lower", &mode, |text| none = Some(text)));
+        assert!(none.is_none());
+    }
+
     #[test]
     fn search_keystrokes_filter_entries_without_recomputing_store_stats() {
         let dir = std::env::temp_dir().join(format!(
@@ -1430,6 +1537,7 @@ mod tests {
                     kind: HistoryKind::Dictation,
                     raw_text: text.into(),
                     final_text: text.into(),
+                    ocr_prompt: None,
                     application: None,
                     processing: None,
                     audio_ms: 1_000,
@@ -1462,6 +1570,7 @@ mod tests {
                 kind: HistoryKind::Dictation,
                 raw_text: "alpha second".into(),
                 final_text: "alpha second".into(),
+                ocr_prompt: None,
                 application: None,
                 processing: None,
                 audio_ms: 1_000,

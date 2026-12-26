@@ -21,13 +21,14 @@ use serde::{Deserialize, Serialize};
 pub mod annotations;
 pub mod captures;
 mod deferred;
-#[cfg(target_os = "macos")]
+#[cfg(hex_capture)]
 pub(crate) mod paste_source;
 mod persistence;
 pub mod playback;
 pub mod recordings;
 pub mod stats;
-#[cfg(all(target_os = "macos", hex_capture))]
+#[cfg(hex_capture)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod timeline;
 pub mod usage;
 pub mod versions;
@@ -145,6 +146,9 @@ pub struct HistoryEntry {
     pub raw_text: String,
     /// Text that was actually inserted.
     pub final_text: String,
+    /// The local OCR text that prompted this transcription, when one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub application: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,6 +191,7 @@ impl HistoryEntry {
     fn text_bytes(&self) -> usize {
         self.raw_text.len()
             + self.final_text.len()
+            + self.ocr_prompt.as_ref().map_or(0, String::len)
             + self
                 .versions
                 .iter()
@@ -231,6 +236,7 @@ pub struct HistoryDraft {
     pub kind: HistoryKind,
     pub raw_text: String,
     pub final_text: String,
+    pub ocr_prompt: Option<String>,
     pub application: Option<String>,
     pub processing: Option<HistoryProcessing>,
     pub audio_ms: u64,
@@ -296,9 +302,9 @@ pub fn read_snapshot(path: &std::path::Path) -> io::Result<Vec<HistoryEntry>> {
 
 /// Owner-only bounded history store. Entries are held oldest-first.
 pub struct HistoryStore {
-    #[cfg(all(target_os = "macos", hex_capture))]
+    #[cfg(hex_capture)]
     cancel_generation: u64,
-    #[cfg(target_os = "macos")]
+    #[cfg(hex_capture)]
     recovery: Option<paste_source::Recovery>,
     path: PathBuf,
     /// Labs › Keep recordings' audio, one file per entry.
@@ -306,7 +312,12 @@ pub struct HistoryStore {
     /// Labs › Dictation stats' daily rollup, beside the store.
     usage: PathBuf,
     recording_cap: u64,
-    entries: Vec<HistoryEntry>,
+    /// How many entries may keep their recording (Labs › Keep recordings'
+    /// `labs.dictation_audio_max_count`), read at each prune.
+    recording_count_cap: fn() -> Option<usize>,
+    /// Copy-on-write with `disk_entries` and in-flight save snapshots so loading
+    /// and snapshotting do not duplicate up to 16 MiB of retained history.
+    entries: std::sync::Arc<Vec<HistoryEntry>>,
     next_id: u64,
     retention: HistoryRetention,
     prune_pending: bool,
@@ -335,20 +346,18 @@ fn file_state(path: &std::path::Path) -> Option<(SystemTime, u64)> {
 }
 
 impl HistoryStore {
-    /// Open the store, recover from unreadable content, and prune expired
-    /// entries. A malformed file is preserved beside the store instead of
-    /// being silently destroyed.
-    pub fn open(path: PathBuf, retention: HistoryRetention, now_ms: u64) -> Self {
-        let mut store = Self {
-            #[cfg(all(target_os = "macos", hex_capture))]
+    pub(super) fn empty(path: PathBuf, retention: HistoryRetention) -> Self {
+        Self {
+            #[cfg(hex_capture)]
             cancel_generation: 0,
-            #[cfg(target_os = "macos")]
+            #[cfg(hex_capture)]
             recovery: None,
             recordings: recordings::directory(&path),
             usage: usage::path(&path),
             recording_cap: recordings::MAX_RECORDING_BYTES,
+            recording_count_cap: crate::labs::dictation_audio_max_count,
             path,
-            entries: Vec::new(),
+            entries: Default::default(),
             next_id: 1,
             retention,
             prune_pending: false,
@@ -359,34 +368,60 @@ impl HistoryStore {
             defer_saves: false,
             unsaved: false,
             deferred: deferred::Deferred::default(),
-        };
-        store.file_state = file_state(&store.path);
-        match fs::read(&store.path) {
+        }
+    }
+
+    pub(super) fn entries_mut(&mut self) -> &mut Vec<HistoryEntry> {
+        std::sync::Arc::make_mut(&mut self.entries)
+    }
+
+    fn load_from_disk(&mut self) {
+        self.file_state = file_state(&self.path);
+        match fs::read(&self.path) {
             Ok(bytes) => match serde_json::from_slice::<LoadedHistory>(&bytes) {
-                Ok(loaded) if loaded.version == VERSION => {
+                Ok(mut loaded) if loaded.version == VERSION => {
                     let max_entry_id = loaded.entries.iter().map(|entry| entry.id).max();
-                    store.next_id = loaded
+                    self.next_id = loaded
                         .next_id
                         .max(max_entry_id.map_or(1, |id| id.saturating_add(1)));
-                    store.entries = loaded.entries;
-                    store.entries.sort_by_key(|entry| entry.id);
+                    loaded.entries.sort_by_key(|entry| entry.id);
+                    let shared = std::sync::Arc::new(loaded.entries);
+                    self.disk_entries = std::sync::Arc::clone(&shared);
+                    self.entries = shared;
                 }
                 Ok(loaded) => {
                     tracing::warn!(version = loaded.version, "unsupported history version");
-                    store.preserve_corrupt();
+                    self.preserve_corrupt();
                 }
                 Err(error) => {
-                    tracing::warn!(%error, path = %store.path.display(), "history file is malformed");
-                    store.preserve_corrupt();
+                    tracing::warn!(%error, path = %self.path.display(), "history file is malformed");
+                    self.preserve_corrupt();
                 }
             },
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
-                tracing::warn!(%error, path = %store.path.display(), "could not read history");
+                tracing::warn!(%error, path = %self.path.display(), "could not read history");
             }
         }
-        store.disk_entries = std::sync::Arc::new(store.entries.clone());
+    }
+
+    /// Open the store, recover from unreadable content, and prune expired
+    /// entries. A malformed file is preserved beside the store instead of
+    /// being silently destroyed.
+    pub fn open(path: PathBuf, retention: HistoryRetention, now_ms: u64) -> Self {
+        let mut store = Self::empty(path, retention);
+        store.load_from_disk();
         store.expire(now_ms);
+        store
+    }
+
+    /// Open and prune in memory with deferred saves enabled so the background
+    /// worker can expose loaded entries immediately before flushing any prune.
+    pub(super) fn open_deferred(path: PathBuf, retention: HistoryRetention, now_ms: u64) -> Self {
+        let mut store = Self::empty(path, retention);
+        store.load_from_disk();
+        store.defer_saves = true;
+        store.prune(now_ms);
         store
     }
 
@@ -430,7 +465,7 @@ impl HistoryStore {
             }),
             Err(_) => None,
         };
-        let Some(loaded) = loaded else {
+        let Some(mut loaded) = loaded else {
             tracing::warn!(path = %self.path.display(), "could not reread the changed history");
             return;
         };
@@ -439,9 +474,10 @@ impl HistoryStore {
             .next_id
             .max(loaded.next_id)
             .max(max_entry_id.map_or(1, |id| id.saturating_add(1)));
-        self.entries = loaded.entries;
-        self.entries.sort_by_key(|entry| entry.id);
-        self.disk_entries = std::sync::Arc::new(self.entries.clone());
+        loaded.entries.sort_by_key(|entry| entry.id);
+        let shared = std::sync::Arc::new(loaded.entries);
+        self.disk_entries = std::sync::Arc::clone(&shared);
+        self.entries = shared;
         self.touch();
     }
 
@@ -503,13 +539,16 @@ impl HistoryStore {
                 })
             }
         });
-        self.entries.push(HistoryEntry {
+        self.entries_mut().push(HistoryEntry {
             cancelled,
             id,
             timestamp_ms: now_ms,
             kind: draft.kind,
             raw_text: truncated(&draft.raw_text, MAX_TEXT_BYTES),
             final_text: truncated(&draft.final_text, MAX_TEXT_BYTES),
+            ocr_prompt: draft
+                .ocr_prompt
+                .map(|prompt| truncated(&prompt, MAX_TEXT_BYTES)),
             application: draft
                 .application
                 .map(|application| truncated(&application, MAX_LABEL_BYTES)),
@@ -540,7 +579,7 @@ impl HistoryStore {
         if yearly && !self.defer_saves {
             self.note_usage(seed, now_ms, words, audio_ms);
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(hex_capture)]
         if self
             .entries
             .last()
@@ -555,7 +594,7 @@ impl HistoryStore {
     fn usage_seed(&self, now_ms: u64) -> usage::Usage {
         let cutoff = self.retention.cutoff(now_ms);
         let mut seed = usage::Usage::default();
-        for entry in &self.entries {
+        for entry in self.entries.iter() {
             if cutoff.is_none_or(|cutoff| entry.timestamp_ms >= cutoff) {
                 seed.add(
                     stats::local_day(entry.timestamp_ms),
@@ -590,9 +629,9 @@ impl HistoryStore {
         let Some(index) = self.entries.iter().position(|entry| entry.id == id) else {
             return Ok(false);
         };
-        let removed = self.entries.remove(index);
+        let removed = self.entries_mut().remove(index);
         if let Err(error) = self.persist() {
-            self.entries.insert(index, removed);
+            self.entries_mut().insert(index, removed);
             return Err(error);
         }
         Ok(true)
@@ -603,24 +642,30 @@ impl HistoryStore {
     /// where it was, so the deletion can be retried.
     pub fn delete_many(&mut self, ids: &[u64]) -> io::Result<usize> {
         let drop_ids: std::collections::HashSet<u64> = ids.iter().copied().collect();
+        if !self
+            .entries
+            .iter()
+            .any(|entry| drop_ids.contains(&entry.id))
+        {
+            return Ok(0);
+        }
         let mut removed = Vec::new();
         let mut kept = Vec::with_capacity(self.entries.len());
-        for (index, entry) in std::mem::take(&mut self.entries).into_iter().enumerate() {
+        let previous = std::mem::take(self.entries_mut());
+        for (index, entry) in previous.into_iter().enumerate() {
             if drop_ids.contains(&entry.id) {
                 removed.push((index, entry));
             } else {
                 kept.push(entry);
             }
         }
-        self.entries = kept;
+        self.entries = std::sync::Arc::new(kept);
         let count = removed.len();
-        if count == 0 {
-            return Ok(0);
-        }
         if let Err(error) = self.persist() {
+            let entries = self.entries_mut();
             for (index, entry) in removed {
-                let at = index.min(self.entries.len());
-                self.entries.insert(at, entry);
+                let at = index.min(entries.len());
+                entries.insert(at, entry);
             }
             return Err(error);
         }
@@ -657,12 +702,13 @@ impl HistoryStore {
         let Some(index) = self.entries.iter().position(|entry| entry.id == id) else {
             return Ok(false);
         };
-        let previous = self.entries[index].clone();
-        if !change(&mut self.entries[index]) {
+        let mut updated = self.entries[index].clone();
+        if !change(&mut updated) {
             return Ok(false);
         }
+        let previous = std::mem::replace(&mut self.entries_mut()[index], updated);
         if let Err(error) = self.persist() {
-            self.entries[index] = previous;
+            self.entries_mut()[index] = previous;
             return Err(error);
         }
         Ok(true)
@@ -706,11 +752,11 @@ impl HistoryStore {
     /// Delete every entry, and the Labs › Dictation stats rollup with them. A
     /// failed save keeps the entries, so the clear can be retried.
     pub fn clear(&mut self) -> io::Result<()> {
-        #[cfg(all(target_os = "macos", hex_capture))]
+        #[cfg(hex_capture)]
         {
             self.cancel_generation += 1;
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(hex_capture)]
         {
             self.recovery = None;
         }
@@ -738,11 +784,11 @@ impl HistoryStore {
             return Ok(());
         }
         self.retention = retention;
-        #[cfg(all(target_os = "macos", hex_capture))]
+        #[cfg(hex_capture)]
         {
             self.cancel_generation += 1;
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(hex_capture)]
         if retention.is_off() {
             self.recovery = None;
         }
@@ -861,13 +907,16 @@ impl HistoryStore {
 
     fn prune(&mut self, now_ms: u64) -> bool {
         let mut changed = false;
-        if let Some(cutoff) = self.retention.cutoff(now_ms) {
-            let before = self.entries.len();
-            self.entries.retain(|entry| entry.timestamp_ms >= cutoff);
-            changed |= self.entries.len() != before;
+        if let Some(cutoff) = self.retention.cutoff(now_ms)
+            && self.entries.iter().any(|entry| entry.timestamp_ms < cutoff)
+        {
+            self.entries_mut()
+                .retain(|entry| entry.timestamp_ms >= cutoff);
+            changed = true;
         }
         if self.entries.len() > MAX_ENTRIES {
-            self.entries.drain(..self.entries.len() - MAX_ENTRIES);
+            let excess = self.entries.len() - MAX_ENTRIES;
+            self.entries_mut().drain(..excess);
             changed = true;
         }
         let mut total: usize = self.entries.iter().map(HistoryEntry::text_bytes).sum();
@@ -876,17 +925,43 @@ impl HistoryStore {
             total -= self.entries[remove].text_bytes();
             remove += 1;
         }
-        self.entries.drain(..remove);
-        changed |= remove > 0;
+        if remove > 0 {
+            self.entries_mut().drain(..remove);
+            changed = true;
+        }
         // Past the recordings' own cap the oldest entries keep their text.
         let mut recorded: u64 = self.entries.iter().map(|entry| entry.recording_bytes).sum();
-        for entry in &mut self.entries {
-            if recorded <= self.recording_cap {
-                break;
+        if recorded > self.recording_cap {
+            let cap = self.recording_cap;
+            for entry in self.entries_mut() {
+                if recorded <= cap {
+                    break;
+                }
+                if entry.has_recording() {
+                    recorded -= entry.recording_bytes;
+                    entry.recording_bytes = 0;
+                    changed = true;
+                }
             }
-            if entry.has_recording() {
-                recorded -= entry.recording_bytes;
-                entry.recording_bytes = 0;
+        }
+        // Past the count limit too; entries without audio take no slot.
+        if let Some(cap) = (self.recording_count_cap)() {
+            let kept = self
+                .entries
+                .iter()
+                .filter(|entry| entry.has_recording())
+                .count();
+            if kept > cap {
+                let mut excess = kept - cap;
+                for entry in self.entries_mut() {
+                    if excess == 0 {
+                        break;
+                    }
+                    if entry.has_recording() {
+                        entry.recording_bytes = 0;
+                        excess -= 1;
+                    }
+                }
                 changed = true;
             }
         }
@@ -905,14 +980,14 @@ impl HistoryStore {
     /// in front, or a newer dictation) is recorded as a dictation.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn mark_unsent(&mut self, id: u64) -> io::Result<bool> {
-        let Some(entry) = self
+        let Some(index) = self
             .entries
-            .iter_mut()
-            .find(|entry| entry.id == id && entry.kind == HistoryKind::Send)
+            .iter()
+            .position(|entry| entry.id == id && entry.kind == HistoryKind::Send)
         else {
             return Ok(false);
         };
-        entry.kind = HistoryKind::Dictation;
+        self.entries_mut()[index].kind = HistoryKind::Dictation;
         self.save_record()?;
         Ok(true)
     }
@@ -973,6 +1048,7 @@ mod tests {
             kind: HistoryKind::Dictation,
             raw_text: format!("raw {text}"),
             final_text: text.to_string(),
+            ocr_prompt: None,
             application: Some("Zed".into()),
             processing: Some(HistoryProcessing {
                 profile: "Messages".into(),
@@ -1130,12 +1206,14 @@ mod tests {
         assert_eq!(recording_ids(&path), [kept]);
 
         // The entry cap takes the oldest entry's audio with it.
-        store.entries = (0..MAX_ENTRIES + 1)
-            .map(|offset| HistoryEntry {
-                id: kept + offset as u64,
-                ..store.entries[0].clone()
-            })
-            .collect();
+        store.entries = std::sync::Arc::new(
+            (0..MAX_ENTRIES + 1)
+                .map(|offset| HistoryEntry {
+                    id: kept + offset as u64,
+                    ..store.entries[0].clone()
+                })
+                .collect(),
+        );
         store.next_id = kept + MAX_ENTRIES as u64 + 1;
         store.prune(day_ms + 1_002);
         store.persist().unwrap();
@@ -1167,6 +1245,28 @@ mod tests {
         assert!(!store.entry(first).unwrap().has_recording());
         assert!(store.entry(second).unwrap().has_recording());
         assert!(store.entry(third).unwrap().has_recording());
+        assert_eq!(recording_ids(&path), [second, third]);
+    }
+
+    #[test]
+    fn the_recordings_count_limit_drops_the_oldest_audio_but_keeps_the_text() {
+        let path = temp_path("recording-count");
+        let mut store = HistoryStore::open(path.clone(), HistoryRetention::Forever, 0);
+        store.recording_count_cap = || Some(2);
+        let first = store.record(recorded("first"), 1_000).unwrap().unwrap();
+        let second = store.record(recorded("second"), 2_000).unwrap().unwrap();
+        let text_only = store.record(draft("typed"), 2_500).unwrap().unwrap();
+        let third = store.record(recorded("third"), 3_000).unwrap().unwrap();
+
+        assert_eq!(store.len(), 4, "every entry keeps its text");
+        assert!(!store.entry(first).unwrap().has_recording());
+        assert!(store.entry(second).unwrap().has_recording());
+        assert!(!store.entry(text_only).unwrap().has_recording());
+        assert!(store.entry(third).unwrap().has_recording());
+        assert_eq!(recording_ids(&path), [second, third]);
+        drop(store);
+        let reopened = HistoryStore::open(path.clone(), HistoryRetention::Forever, 4_000);
+        assert_eq!(reopened.len(), 4, "the text survives reopening");
         assert_eq!(recording_ids(&path), [second, third]);
     }
 
@@ -1563,12 +1663,14 @@ mod tests {
         let path = temp_path("caps");
         let mut store = HistoryStore::open(path, HistoryRetention::Forever, 0);
         store.record(draft("entry"), 0).unwrap();
-        store.entries = (0..MAX_ENTRIES + 5)
-            .map(|id| HistoryEntry {
-                id: id as u64,
-                ..store.entries[0].clone()
-            })
-            .collect();
+        store.entries = std::sync::Arc::new(
+            (0..MAX_ENTRIES + 5)
+                .map(|id| HistoryEntry {
+                    id: id as u64,
+                    ..store.entries[0].clone()
+                })
+                .collect(),
+        );
         store.prune(0);
         assert_eq!(store.len(), MAX_ENTRIES);
         assert_eq!(store.entries[0].id, 5, "the oldest entries are evicted");
@@ -1587,12 +1689,14 @@ mod tests {
         let per_entry = 2 * big.len() + 8;
         let fits = MAX_TOTAL_TEXT_BYTES / per_entry;
         store.record(draft(&big), 0).unwrap();
-        store.entries = (0..fits + 3)
-            .map(|id| HistoryEntry {
-                id: id as u64,
-                ..store.entries[0].clone()
-            })
-            .collect();
+        store.entries = std::sync::Arc::new(
+            (0..fits + 3)
+                .map(|id| HistoryEntry {
+                    id: id as u64,
+                    ..store.entries[0].clone()
+                })
+                .collect(),
+        );
         store.prune(0);
         let total: usize = store
             .entries()
@@ -2035,6 +2139,25 @@ mod tests {
         let saved: LoadedHistory = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved.entries.len(), 1);
         assert_eq!(saved.entries[0].final_text, "first");
+    }
+
+    #[test]
+    fn the_ocr_prompt_stays_on_the_entry_and_survives_reopening() {
+        let path = temp_path("ocr-prompt");
+        let mut store = HistoryStore::open(path.clone(), HistoryRetention::Week, 0);
+        let mut with_prompt = draft("Route the build through HiveMind.");
+        with_prompt.ocr_prompt = Some("HiveMind\nOK".into());
+        let prompted = store.record(with_prompt, 1_000).unwrap().unwrap();
+        let plain = store
+            .record(draft("No screen context."), 2_000)
+            .unwrap()
+            .unwrap();
+        let reopened = HistoryStore::open(path, HistoryRetention::Week, 3_000);
+        assert_eq!(
+            reopened.entry(prompted).unwrap().ocr_prompt.as_deref(),
+            Some("HiveMind\nOK")
+        );
+        assert_eq!(reopened.entry(plain).unwrap().ocr_prompt, None);
     }
 
     #[test]

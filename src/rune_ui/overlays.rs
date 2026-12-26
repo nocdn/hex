@@ -4,11 +4,14 @@
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Modal {
     Picker,
+    RemoteDictation,
     Explainer,
     SoundSets,
     Vocabulary,
     Calls,
     HistoryStats,
+    /// General's Agent setup, from the Control with an agent card.
+    AgentSetup,
     #[cfg(hex_capture)]
     RoutingRules,
 }
@@ -29,6 +32,10 @@ pub(crate) enum Menu {
     Variant,
     /// The selected meeting's overflow menu.
     MeetingActions,
+    /// The Recordings list's tag filter (Labs › Meeting tags).
+    MeetingTagFilter,
+    /// The language a meeting is transcribed again in.
+    MeetingAgainLanguage,
     /// The calendars meeting reminders read.
     Calendars,
     /// The transformations a mode can add (the Modes pane).

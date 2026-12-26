@@ -172,7 +172,7 @@ final class EmojiShortcodeTests: XCTestCase {
         view.layoutIfNeeded()
 
         let strip = view.stripView
-        let slots = strip.subviews.compactMap { $0 as? KeyboardStripSlot }.sorted { $0.tag < $1.tag }
+        let slots = strip.words.subviews.compactMap { $0 as? KeyboardStripSlot }.sorted { $0.tag < $1.tag }
         XCTAssertEqual(slots.count, 5, "strip expands to 5 slots for colon emoji search")
         let widths = slots.map(\.frame.width)
         XCTAssertEqual(widths.max() ?? 0, widths.min() ?? 0, accuracy: 0.01, "all 5 slots are equal width")
@@ -184,7 +184,7 @@ final class EmojiShortcodeTests: XCTestCase {
         XCTAssertEqual(target.text, "hello \(fifthEmoji)")
         view.refreshStrip()
         view.layoutIfNeeded()
-        let shrunkSlots = strip.subviews.compactMap { $0 as? KeyboardStripSlot }
+        let shrunkSlots = strip.words.subviews.compactMap { $0 as? KeyboardStripSlot }
         XCTAssertEqual(shrunkSlots.count, 3, "strip returns to 3 slots after shortcode finishes")
     }
 }

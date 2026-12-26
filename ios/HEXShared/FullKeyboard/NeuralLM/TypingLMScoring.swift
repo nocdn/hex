@@ -3,21 +3,50 @@ import Foundation
 /// The next word's odds after one left context, worked out before the word is typed so a
 /// keystroke only looks them up. Immutable: the decoder reads it on the strip's queue too.
 nonisolated struct TypingLMSnapshot: Sendable {
+    /// One word the model writes as a single token after the context, with that token's odds.
+    struct Word: Equatable, Sendable {
+        /// The word as the model spells it, without the space before it ("the", "I").
+        let text: String
+        /// ln P(text | context).
+        let logProb: Double
+    }
+
     /// The left context the odds are for (`TypingLMContext.key`).
     let contextKey: String
     /// Inference duration of the boundary prefetch that produced this snapshot, in ms.
     let prefetchMS: Double?
+    /// The likeliest whole words after the context, likeliest first (`KeyboardNeuralLM` fills
+    /// them off the keystroke, when its row is worked out). Empty for a snapshot that carries
+    /// none: a test's, or one whose words the strip must not read.
+    private let ranked: [Word]
     private let lookup: @Sendable (_ word: String, _ rarity: Double?) -> Double?
+    /// The odds of every way a word can begin, for Labs › Words fix themselves as you type
+    /// (`LiveWordDecoder`); nil unless it asked for them (`TypingLMScoring.readWords`).
+    let words: TypingLMWordOdds?
 
     init(
         contextKey: String,
         prefetchMS: Double? = nil,
+        topWords: [Word] = [],
+        words: TypingLMWordOdds? = nil,
         lookup: @escaping @Sendable (_ word: String, _ rarity: Double?) -> Double?
     ) {
         self.contextKey = contextKey
         self.prefetchMS = prefetchMS
+        self.ranked = topWords
+        self.words = words
         self.lookup = lookup
     }
+
+    /// The likeliest whole words after the context, at most `limit`: each is one token the
+    /// tokenizer spells as that word (`KeyboardNeuralLM.wholeWords`), never a piece.
+    func topWords(limit: Int = 3) -> [Word] {
+        Array(ranked.prefix(max(0, limit)))
+    }
+
+    /// Every whole word the snapshot keeps, likeliest first: all of what the boundary worked
+    /// out, for a caller that filters or reranks the whole set itself.
+    var allTopWords: [Word] { ranked }
 
     /// ln P(word | context), in either case of its first letter, when the model writes the
     /// word as one token: then the lookup is the whole of its odds. Nil for a word of several
@@ -80,6 +109,13 @@ nonisolated protocol TypingLMScoring: AnyObject, Sendable {
         left: String, candidates: [String], right: String,
         completion: @escaping @MainActor @Sendable ([String: Double]?) -> Void
     )
+    /// Called off the caller's thread when the answer `prefetchBoundary` worked out for a
+    /// boundary is stored, with its context key (`TypingLMContext.key`), so a strip showing
+    /// that boundary's next word may offer it without a keystroke. Nil stops the calls.
+    func setBoundaryObserver(_ observer: (@Sendable (String) -> Void)?)
+    /// Has every boundary worked out from now on carry `TypingLMSnapshot.words`, over a table
+    /// built once a request, off the caller's thread. Nil stops it.
+    func readWords(_ request: TypingLMWordTable.Request?)
     /// Forgets the odds it holds (the keyboard hid, or the field is one it must not read).
     func clearPrefetch()
     /// Duration in ms of the last completed boundary prefetch (read only while typing logs record).
@@ -101,6 +137,10 @@ nonisolated enum TypingLMLookupState: String, Equatable, Sendable {
 
 extension TypingLMScoring {
     var lastPrefetchMS: Double? { nil }
+
+    func setBoundaryObserver(_ observer: (@Sendable (String) -> Void)?) {}
+
+    func readWords(_ request: TypingLMWordTable.Request?) {}
 
     func lookupState(leftContext: String) -> TypingLMLookupState {
         let key = TypingLMContext.key(leftContext)

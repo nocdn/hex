@@ -19,6 +19,8 @@ struct HEXMobileApp: App {
         HinglishSettings().applyLaunchArguments()
         GreeklishSettings().applyLaunchArguments()
         TwoLanguageDictationSettings().applyLaunchArguments()
+        ShowWhatGoesInSettings().applyLaunchArguments()
+        ParakeetLiveWordsSettings().applyLaunchArguments()
         VoiceIsolationSettings().applyLaunchArguments()
         WhileDictatingAudioSettings().applyLaunchArguments()
         MultilingualParakeetSettings().applyLaunchArguments()
@@ -106,6 +108,9 @@ struct HEXMobileApp: App {
             } else if case .translationSettings = request {
                 openedFromKeyboard = false
                 openPage = .dictation
+            } else if case .keyboardSettings = request {
+                openedFromKeyboard = false
+                openPage = .keyboard
             } else if case .home = request {
                 openedFromKeyboard = false
                 showSetup = false

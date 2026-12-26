@@ -385,7 +385,7 @@ extension FullKeyboardEngineTests {
         view.keyboardDidAppear()
         XCTAssertEqual(show(["It", "They", "I’d"]), [0, 0, 0])
         XCTAssertEqual(show(["It", "Their", "I’d"]), [0, 0, 0])
-        let buttons = strip.subviews.compactMap { $0 as? KeyboardStripSlot }
+        let buttons = strip.words.subviews.compactMap { $0 as? KeyboardStripSlot }
         XCTAssertEqual(buttons.compactMap(\.accessibilityLabel), ["It", "Their", "I’d"])
 
         view.prepareForField()
@@ -413,7 +413,7 @@ extension FullKeyboardEngineTests {
                 try await Task.sleep(for: .milliseconds(10))
             }
             view.stripView.layoutIfNeeded()
-            let center = try XCTUnwrap(view.stripView.subviews.compactMap { $0 as? KeyboardStripSlot }.first { $0.tag == 1 })
+            let center = try XCTUnwrap(view.stripView.words.subviews.compactMap { $0 as? KeyboardStripSlot }.first { $0.tag == 1 })
             let label = try XCTUnwrap(center.subviews.compactMap { $0 as? SuggestionMorphLabel }.first)
             let previous = try XCTUnwrap(label.text)
 
@@ -452,7 +452,7 @@ extension FullKeyboardEngineTests {
             strip.update(suggestions: [literal], awaitingSuggestions: true, showsUndo: false, statusText: nil)
             strip.update(suggestions: [literal, suggestion(word + suffix)], showsUndo: false, statusText: nil)
 
-            let center = try XCTUnwrap(strip.subviews.compactMap { $0 as? KeyboardStripSlot }.first { $0.tag == 1 })
+            let center = try XCTUnwrap(strip.words.subviews.compactMap { $0 as? KeyboardStripSlot }.first { $0.tag == 1 })
             let tiles = try XCTUnwrap(center.layer.sublayers?.last?.sublayers)
             XCTAssertEqual(tiles.count, word.count + suffix.count, word)
             let fadingIn = tiles.indices.filter { tiles[$0].animation(forKey: "opacity") != nil }
@@ -479,7 +479,7 @@ extension FullKeyboardEngineTests {
             strip.appearing = false
             strip.update(suggestions: [suggestion("x", .keepLiteral), suggestion(to)], showsUndo: false, statusText: nil)
 
-            let center = try XCTUnwrap(strip.subviews.compactMap { $0 as? KeyboardStripSlot }.first { $0.tag == 1 })
+            let center = try XCTUnwrap(strip.words.subviews.compactMap { $0 as? KeyboardStripSlot }.first { $0.tag == 1 })
             let tiles = try XCTUnwrap(center.layer.sublayers?.last?.sublayers, from)
             let leaving = from.count - shared
             XCTAssertEqual(tiles.count, leaving + to.count, "\(from) → \(to)")
@@ -525,7 +525,7 @@ extension FullKeyboardEngineTests {
             showsUndo: false, statusText: nil
         )
         strip.layoutIfNeeded()
-        let slots = strip.subviews.compactMap { $0 as? KeyboardStripSlot }.sorted { $0.tag < $1.tag }
+        let slots = strip.words.subviews.compactMap { $0 as? KeyboardStripSlot }.sorted { $0.tag < $1.tag }
         XCTAssertEqual(slots.map { $0.suggestion?.displayText }, ["and", "msnk", "to"])
         let center = slots[1]
         XCTAssertEqual(center.accessibilityLabel, "Undo autocorrection: msnk")
@@ -564,10 +564,12 @@ extension FullKeyboardEngineTests {
         let strip = view.stripView
         strip.update(suggestions: [suggestion("the"), suggestion("to"), suggestion("and")], showsUndo: false, statusText: nil)
         strip.layoutIfNeeded()
-        let lines = (strip.layer.sublayers ?? []).filter { $0.bounds.width == 1 && $0.opacity == 1 }
-            .map { strip.layer.convert($0.frame, to: view.layer) }
+        let lines = [strip.layer, strip.words.layer].flatMap { layer in
+            (layer.sublayers ?? []).filter { $0.bounds.width == 1 && $0.opacity == 1 }
+                .map { layer.convert($0.frame, to: view.layer) }
+        }
         XCTAssertEqual(lines.count, 4, "between the words, and beside the search and Hex keys")
-        let slots = strip.subviews.compactMap { $0 as? KeyboardStripSlot }.sorted { $0.tag < $1.tag }
+        let slots = strip.words.subviews.compactMap { $0 as? KeyboardStripSlot }.sorted { $0.tag < $1.tag }
         for slot in slots {
             slot.isHighlighted = true
             slot.layoutIfNeeded()
@@ -605,7 +607,7 @@ extension FullKeyboardEngineTests {
             let hexMarkX = view.hexKey.convert(view.hexKey.keycapFrame, to: view).midX
             XCTAssertEqual(glass.x, 393 - hexMarkX, accuracy: 0.001, "mirrors the Hex mark")
             XCTAssertEqual(glass.y, view.hexKey.convert(CGPoint(x: 0, y: view.hexKey.markCenterY ?? 0), to: view).y, accuracy: 0.001, "on the Hex key's line")
-            let slots = strip.subviews.compactMap { $0 as? KeyboardStripSlot }.map { $0.convert($0.bounds, to: view) }
+            let slots = strip.words.subviews.compactMap { $0 as? KeyboardStripSlot }.map { $0.convert($0.bounds, to: view) }
             XCTAssertTrue(slots.allSatisfy { !$0.intersects(frame.insetBy(dx: 0.5, dy: 0)) }, "the words keep clear of it")
             XCTAssertEqual(slots.map(\.width).max() ?? 0, slots.map(\.width).min() ?? 0, accuracy: 0.001)
 
@@ -613,7 +615,10 @@ extension FullKeyboardEngineTests {
             // far past the glass as the Hex key's is past its disc.
             strip.update(suggestions: [suggestion("the"), suggestion("to"), suggestion("and")], showsUndo: false, statusText: nil)
             strip.layoutIfNeeded()
-            let lines = (strip.layer.sublayers ?? []).filter { $0.bounds.width == 1 && $0.opacity == 1 }.map { strip.layer.convert($0.frame, to: view.layer) }
+            let lines = [strip.layer, strip.words.layer].flatMap { layer in
+                (layer.sublayers ?? []).filter { $0.bounds.width == 1 && $0.opacity == 1 }
+                    .map { layer.convert($0.frame, to: view.layer) }
+            }
             let besideSearch = try XCTUnwrap(lines.first { abs($0.midX - (onLeft ? frame.minX : frame.maxX)) < 1 })
             let besideHex = try XCTUnwrap(lines.first { abs($0.midX - (onLeft ? 59.5 : 393 - 59.5)) < 0.001 })
             XCTAssertEqual(abs(besideSearch.midX - glass.x), 52 - 29.5 + 0.5, accuracy: 0.001)
@@ -633,7 +638,7 @@ extension FullKeyboardEngineTests {
 
             strip.update(suggestions: [], showsUndo: false, statusText: nil, showsClipboardHistory: true)
             strip.layoutIfNeeded()
-            let history = try XCTUnwrap(strip.subviews.first { $0.accessibilityLabel == "Clipboard history" })
+            let history = try XCTUnwrap(strip.words.subviews.first { $0.accessibilityLabel == "Clipboard history" })
             XCTAssertFalse(history.isHidden)
             let historyFrame = history.convert(history.bounds, to: view)
             XCTAssertFalse(historyFrame.intersects(frame), "clipboard history chip stays clear of the search cell")
@@ -704,7 +709,7 @@ extension FullKeyboardEngineTests {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
             view.showFullAccessHint()
             view.layoutIfNeeded()
-            let hint = try XCTUnwrap(view.stripView.subviews.first { $0 is FullAccessHintView })
+            let hint = try XCTUnwrap(view.stripView.words.subviews.first { $0 is FullAccessHintView })
             hint.layoutIfNeeded()
             let open = try XCTUnwrap(hint.subviews.first { $0 is UIButton })
             let title = try XCTUnwrap(hint.subviews.first { ($0 as? UILabel)?.text == FullAccessHintView.title })

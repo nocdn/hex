@@ -24,11 +24,36 @@ const readMuted = () => {
   }
 }
 const newContext = () => {
+  const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+  if (!Ctx) return null
   try {
-    return new AudioContext({ latencyHint: "interactive" })
+    return new Ctx({ latencyHint: "interactive" })
   } catch {
-    return null
+    try {
+      return new Ctx()
+    } catch {
+      return null
+    }
   }
+}
+
+// Safari on iOS leaves Web Audio muted under the hardware Silent Switch unless audioSession is
+// set to "playback", and keeps the context locked across async imports/fetches unless a node is
+// started synchronously inside the tap gesture.
+const unlockContext = (ctx: AudioContext | null) => {
+  if (!ctx) return undefined
+  try {
+    const session = (navigator as unknown as { audioSession?: { type: string } }).audioSession
+    if (session) session.type = "playback"
+  } catch {}
+  const resumed = ctx.resume()
+  try {
+    const prime = ctx.createBufferSource()
+    prime.buffer = ctx.createBuffer(1, 1, ctx.sampleRate)
+    prime.connect(ctx.destination)
+    prime.start(0)
+  } catch {}
+  return resumed
 }
 
 export function useShout(root: RefObject<HTMLElement | null>, canvas: RefObject<HTMLCanvasElement | null>, head: RefObject<HTMLElement | null>) {
@@ -41,7 +66,7 @@ export function useShout(root: RefObject<HTMLElement | null>, canvas: RefObject<
   const load = useCallback(() => {
     if (!engine.current) {
       const params = new URLSearchParams(location.search)
-      engine.current = import("./shout/main.js")
+      const pending: Promise<Engine | null> = import("./shout/main.js")
         .then(({ mountShout }) =>
           mountShout({
             root: root.current,
@@ -58,7 +83,13 @@ export function useShout(root: RefObject<HTMLElement | null>, canvas: RefObject<
           setPhase((p) => (p === "idle" ? "live" : p))
           return e
         })
-        .catch(() => null)
+        .catch(() => {
+          // Forget the failure so the next click (or preload) fetches the engine again.
+          if (engine.current === pending) engine.current = null
+          return null
+        })
+      engine.current = pending
+      return pending
     }
     return engine.current
   }, [root, canvas, head])
@@ -96,7 +127,7 @@ export function useShout(root: RefObject<HTMLElement | null>, canvas: RefObject<
       if (phase === "starting" || phase === "started") return
       const quiet = readMuted()
       if (!quiet) context.current ??= newContext()
-      const resumed = context.current?.resume()
+      const resumed = quiet ? undefined : unlockContext(context.current)
       const keyRect = el?.getBoundingClientRect() ?? null
       setPhase("starting")
       if (live.current && !reduced.current) {
@@ -108,7 +139,13 @@ export function useShout(root: RefObject<HTMLElement | null>, canvas: RefObject<
         if (!reduced.current) root.current?.setAttribute("data-key-exploded", "")
         // A context made before the gesture is still suspended; the engine only sounds once it runs.
         if (resumed && context.current?.state !== "running") await Promise.race([resumed.catch(() => {}), new Promise((r) => setTimeout(r, 250))])
-        await e.start({ context: context.current, muted: quiet, keyRect, key })
+        try {
+          await e.start({ context: context.current, muted: quiet, keyRect, key })
+        } catch {
+          // The voice bank failed to load: bring the key back so the next click tries again.
+          root.current?.removeAttribute("data-key-exploded")
+          return setPhase("live")
+        }
         setPhase("started")
       })
     },
@@ -123,7 +160,7 @@ export function useShout(root: RefObject<HTMLElement | null>, canvas: RefObject<
     } catch {}
     if (!next) {
       context.current ??= newContext()
-      void context.current?.resume()
+      void unlockContext(context.current)
     }
     live.current?.setMuted(next, context.current)
   }, [muted])
@@ -203,8 +240,8 @@ export function OptionKey({
       aria-hidden={gone || undefined}
       onPointerEnter={onIntent}
       onFocus={onIntent}
-      onPointerDown={() => {
-        onIntent()
+      onPointerDown={(e) => {
+        if (e.pointerType !== "touch") onIntent()
         setDown(true)
       }}
       onPointerUp={() => setDown(false)}

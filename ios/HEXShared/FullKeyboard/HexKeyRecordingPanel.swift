@@ -19,6 +19,9 @@ final class HexKeyRecordingPanel: UIView {
     /// The distance from the content edge to the idle record button's center.
     var controlInset: CGFloat = 29.5 { didSet { if controlInset != oldValue { setNeedsLayout() } } }
     var contentInset: CGFloat = 0 { didSet { if contentInset != oldValue { setNeedsLayout() } } }
+    /// The x's a live dictation keeps to on the split keyboard (`KeyboardLayout.liveColumn`):
+    /// the waveform, ✕ and ✓ stay between them. nil: the keys' own edges.
+    var column: ClosedRange<CGFloat>? { didSet { if column != oldValue { setNeedsLayout() } } }
 
     init(
         loudness: @escaping () -> Float,
@@ -67,8 +70,8 @@ final class HexKeyRecordingPanel: UIView {
         let diameter = metrics.dictationDiscDiameter
         let y = metrics.stripTextCenter
         let inset = max(diameter / 2 + 2, controlInset) + contentInset
-        let leading = inset
-        let trailing = bounds.width - inset
+        let leading = column.map { $0.lowerBound + diameter / 2 } ?? inset
+        let trailing = column.map { $0.upperBound - diameter / 2 } ?? (bounds.width - inset)
         let doneX = hexOnLeading ? leading : trailing
         let cancelX = hexOnLeading ? trailing : leading
         let hitTop = max(4, y - diameter / 2)

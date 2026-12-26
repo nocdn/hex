@@ -28,12 +28,14 @@ extension FullKeyboardView {
             } completion: { [weak self] finished in
                 guard finished, let self, self.showsRecording else { return }
                 self.stripView.isHidden = true
+                self.closeTools(animated: false)
                 // Push to talk needs the control in the window until the finger lifts.
                 if !self.hexKey.isTracking { self.hexKey.isHidden = true }
             }
         } else if let panel = recordingPanel {
             // A delivered transcript prepares Undo while the strip is hidden. Refresh the
             // incoming contents in place so they share the panel's single crossfade.
+            closeTools(animated: false)
             refreshStrip()
             stripView.layoutIfNeeded()
             stripView.isHidden = false
@@ -64,6 +66,7 @@ extension FullKeyboardView {
         panel.metrics = metrics
         panel.hexOnLeading = layout.hexOnLeading
         panel.contentInset = layout.horizontalInset
+        panel.column = layout.isSplit ? layout.liveColumn : nil
         if let key = layout.key(.hex), key.row < 0 {
             panel.controlInset = (layout.hexOnLeading ? key.frame.midX : bounds.width - key.frame.midX) - layout.horizontalInset
         } else {

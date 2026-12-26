@@ -16,7 +16,8 @@ use sha2::{Digest, Sha256};
 use super::artifacts::{PARAKEET_V3_LANGUAGES, QWEN_LANGUAGES};
 pub use super::custom_models::CustomModelId;
 pub use super::definitions::{
-    AUTO_LANGUAGE, GgufArtifact, MODELS, ModelDefinition, ModelRef, ModelRuntime, VocabularyUse,
+    AUTO_LANGUAGE, AutoLanguages, GgufArtifact, MODELS, ModelDefinition, ModelRef, ModelRuntime,
+    VocabularyUse,
 };
 pub use super::languages::{LANGUAGES, language_name, menu_order};
 pub(crate) use super::model_benchmarks::most_accurate_is_comparable;
@@ -42,6 +43,7 @@ pub enum TranscriptionModelId {
     CohereTranscribe,
     CohereTranscribe2,
     CohereTranscribe2Nano,
+    KoAsrNano450M,
     UnderdogBark3Pro,
     UnderdogBark3Clean,
     ParakeetUltra,
@@ -83,6 +85,7 @@ impl TranscriptionModelId {
             Self::CohereTranscribe => "cohere_transcribe",
             Self::CohereTranscribe2 => "cohere_transcribe_2",
             Self::CohereTranscribe2Nano => "cohere_transcribe_2_nano",
+            Self::KoAsrNano450M => "koasr_nano_450m",
             Self::UnderdogBark3Pro => "underdog_bark_3_pro",
             Self::UnderdogBark3Clean => "underdog_bark_3_clean",
             Self::ParakeetUltra => "parakeet_ultra",
@@ -126,6 +129,7 @@ impl FromStr for TranscriptionModelId {
             "cohere_transcribe" => Ok(Self::CohereTranscribe),
             "cohere_transcribe_2" => Ok(Self::CohereTranscribe2),
             "cohere_transcribe_2_nano" => Ok(Self::CohereTranscribe2Nano),
+            "koasr_nano_450m" => Ok(Self::KoAsrNano450M),
             "underdog_bark_3_pro" => Ok(Self::UnderdogBark3Pro),
             "underdog_bark_3_clean" => Ok(Self::UnderdogBark3Clean),
             "parakeet_ultra" => Ok(Self::ParakeetUltra),
@@ -230,6 +234,14 @@ pub fn definition(id: TranscriptionModelId) -> ModelRef {
     )
 }
 
+/// The hint `model` runs with in `language`: `None` for Auto, or for a model
+/// that hears the language itself.
+pub fn language_hint(model: TranscriptionModelId, language: &str) -> Option<String> {
+    definition(model)
+        .runtime_language_hint(language)
+        .map(str::to_string)
+}
+
 /// Every catalog model, then the imports while their Labs toggle is on.
 pub fn all_models() -> Vec<ModelRef> {
     MODELS
@@ -246,8 +258,9 @@ pub fn all_models() -> Vec<ModelRef> {
 pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
     use Recommendation::{Fastest, MostAccurate, Recommended, Vocabulary};
     use TranscriptionModelId::{
-        CohereTranscribe2, GigaAmV3, IvritWhisperLargeV3Turbo, KbWhisperMedium, NbWhisperMedium,
-        ParakeetUnifiedEnglish, ParakeetV3, Qwen3Asr06B, Qwen3Asr17B, WhisperLargeV3Turbo,
+        CohereTranscribe2, GigaAmV3, IvritWhisperLargeV3Turbo, KbWhisperMedium, KoAsrNano450M,
+        NbWhisperMedium, ParakeetUnifiedEnglish, ParakeetV3, Qwen3Asr06B, Qwen3Asr17B,
+        WhisperLargeV3Turbo,
     };
     let choices: &[(TranscriptionModelId, Recommendation)] = match language {
         AUTO_LANGUAGE => &[(WhisperLargeV3Turbo, Recommended), (Qwen3Asr06B, Fastest)],
@@ -257,8 +270,14 @@ pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
             (WhisperLargeV3Turbo, Vocabulary),
         ],
         "zh" => &[(Qwen3Asr06B, Recommended), (Qwen3Asr17B, MostAccurate)],
-        "yue" | "ko" => &[
+        "yue" => &[
             (Qwen3Asr06B, Recommended),
+            (WhisperLargeV3Turbo, Vocabulary),
+        ],
+        // FLEURS Korean test: 4.33% CER, the KoASR card's own figure; Hex
+        // has not measured it or Qwen3-ASR in Korean (#4463).
+        "ko" => &[
+            (KoAsrNano450M, Recommended),
             (WhisperLargeV3Turbo, Vocabulary),
         ],
         // FLEURS Japanese test: Granite Speech 5.0 tied Whisper turbo
@@ -568,6 +587,17 @@ pub fn remove_installed(model: &ModelDefinition) -> Result<()> {
 }
 
 pub(crate) fn remove_installed_at(path: &Path) -> Result<()> {
+    remove_installed_at_with(path, crate::meeting::move_to_trash)
+}
+
+/// `remove_installed_at` with the Trash handed in, so a test reads every file
+/// it would have moved. A model's weights, its verification receipt, and a
+/// half-finished download all go to the Trash, never `rm`: a model deleted by
+/// mistake comes back out of the Trash, as a meeting's folder does.
+pub(crate) fn remove_installed_at_with(
+    path: &Path,
+    mut move_to_trash: impl FnMut(&Path) -> Result<()>,
+) -> Result<()> {
     let directory = path.parent().expect("model directory");
     if !directory.is_dir() {
         return Ok(());
@@ -586,16 +616,17 @@ pub(crate) fn remove_installed_at(path: &Path) -> Result<()> {
         verification_receipt_path(path),
         path.with_extension("gguf.partial"),
     ] {
-        let removed = match fs::remove_file(&file) {
-            Err(error) if is_mapped(&error) => set_aside(&file),
-            removed => removed,
-        };
-        match removed {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).wrap_err_with(|| format!("could not delete {}", file.display()));
+        if !file.exists() {
+            continue;
+        }
+        if let Err(error) = move_to_trash(&file) {
+            // Windows refuses to move a file another view still maps, and
+            // transcribe.cpp maps the loaded weights; setting it aside lets
+            // the next launch finish the job.
+            if cfg!(windows) && set_aside(&file).is_ok() {
+                continue;
             }
+            return Err(error).wrap_err_with(|| format!("could not delete {}", file.display()));
         }
     }
     sync_directory(directory)?;
@@ -1166,6 +1197,39 @@ mod tests {
     }
 
     #[test]
+    fn korean_recommends_koasr_nano_with_its_hint() {
+        use Recommendation::{Recommended, Vocabulary};
+        use TranscriptionModelId::{KoAsrNano450M, WhisperLargeV3Turbo};
+        let korean: Vec<_> = choices_for_runtime("ko")
+            .into_iter()
+            .map(|choice| (choice.model.id, choice.recommendation))
+            .collect();
+        assert_eq!(
+            korean,
+            [
+                (KoAsrNano450M, Recommended),
+                (WhisperLargeV3Turbo, Vocabulary)
+            ]
+        );
+        let koasr = definition(KoAsrNano450M);
+        assert_eq!(
+            koasr.language_choices(),
+            [AUTO_LANGUAGE, "en", "zh", "ja", "ko", "fr", "de"]
+        );
+        assert_eq!(koasr.runtime_language_hint("ko"), Some("ko"));
+        assert_eq!(koasr.runtime_language_hint(AUTO_LANGUAGE), None);
+        assert_eq!(koasr.auto_languages(), AutoLanguages::Pick);
+        // Its own name in the models folder, beside stock Nano's file.
+        let nano = definition(TranscriptionModelId::CohereTranscribe2Nano);
+        let (ModelRuntime::Gguf(koasr), ModelRuntime::Gguf(nano)) = (&koasr.runtime, &nano.runtime)
+        else {
+            unreachable!("both are GGUF models")
+        };
+        assert_eq!(koasr.architecture, nano.architecture);
+        assert_ne!(koasr.local_name(), nano.local_name());
+    }
+
+    #[test]
     fn an_import_offers_every_language_it_declares_by_name() {
         let import = ModelDefinition {
             languages: Cow::Borrowed(&["en", "nn", "no"]),
@@ -1508,6 +1572,7 @@ mod tests {
                 TranscriptionModelId::CohereTranscribe2Nano,
                 "cohere_transcribe_2_nano",
             ),
+            (TranscriptionModelId::KoAsrNano450M, "koasr_nano_450m"),
             (
                 TranscriptionModelId::UnderdogBark3Pro,
                 "underdog_bark_3_pro",
@@ -1656,15 +1721,13 @@ mod tests {
             routing(AUTO_LANGUAGE),
             [(WhisperLargeV3Turbo, Recommended), (Qwen3Asr06B, Fastest)]
         );
-        for language in ["yue", "ko"] {
-            assert_eq!(
-                routing(language),
-                [
-                    (Qwen3Asr06B, Recommended),
-                    (WhisperLargeV3Turbo, Vocabulary)
-                ]
-            );
-        }
+        assert_eq!(
+            routing("yue"),
+            [
+                (Qwen3Asr06B, Recommended),
+                (WhisperLargeV3Turbo, Vocabulary)
+            ]
+        );
         assert_eq!(
             routing("vi"),
             [
@@ -2146,6 +2209,44 @@ mod tests {
         assert!(artifacts.iter().all(|artifact| !artifact.exists()));
         remove_installed_at(&path).unwrap();
         remove_installed_at(&directory.join("missing").join("fixture.gguf")).unwrap();
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// Deleting a model moves its weights, its receipt, and a half-finished
+    /// download to the Trash, so a model deleted by mistake comes back out of
+    /// it; nothing is `rm`ed.
+    #[test]
+    fn removing_a_model_moves_its_artifacts_to_the_trash() {
+        let directory = std::env::temp_dir().join(format!(
+            "hex-trash-model-{}-{}",
+            std::process::id(),
+            NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed),
+        ));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("fixture.gguf");
+        let artifacts = [
+            path.clone(),
+            verification_receipt_path(&path),
+            path.with_extension("gguf.partial"),
+        ];
+        for artifact in &artifacts {
+            fs::write(artifact, b"model").unwrap();
+        }
+        let mut trashed = Vec::new();
+        remove_installed_at_with(&path, |file| {
+            trashed.push(file.to_path_buf());
+            fs::remove_file(file)?;
+            Ok(())
+        })
+        .unwrap();
+        for artifact in &artifacts {
+            assert!(
+                trashed.contains(artifact),
+                "{} was not trashed",
+                artifact.display()
+            );
+            assert!(!artifact.exists(), "{} still exists", artifact.display());
+        }
         fs::remove_dir_all(directory).unwrap();
     }
 

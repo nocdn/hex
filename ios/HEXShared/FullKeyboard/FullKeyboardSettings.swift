@@ -91,6 +91,25 @@ struct FullKeyboardSettings {
     /// Simulator scenes pass `--experiment-comma-period-keys` for Settings › Labs ›
     /// Comma and period keys.
     static let commaPeriodKeysLaunchArgument = "--experiment-comma-period-keys"
+    /// Simulator scenes pass `--experiment-no-comma-key` for Settings › Labs › No comma key.
+    static let noCommaKeyLaunchArgument = "--experiment-no-comma-key"
+    /// Simulator scenes pass `--experiment-bar-tools` for Settings › Labs › Tools in the bar.
+    static let barToolsLaunchArgument = "--experiment-bar-tools"
+    /// Simulator scenes pass `--experiment-live-words` for Settings › Labs › Words fix
+    /// themselves as you type.
+    static let liveWordsLaunchArgument = "--experiment-live-words"
+    /// Simulator scenes pass `--experiment-period-punctuation` for Settings › Labs ›
+    /// Punctuation on the period key.
+    static let periodPunctuationLaunchArgument = "--experiment-period-punctuation"
+    /// Simulator scenes pass `--experiment-emoji-favourites` for Settings › Labs ›
+    /// Emoji favourites.
+    static let emojiFavouritesLaunchArgument = "--experiment-emoji-favourites"
+    /// Simulator scenes pass `--experiment-hold-space-dictates` for Settings › Labs ›
+    /// Hold space to dictate.
+    static let holdSpaceDictatesLaunchArgument = "--experiment-hold-space-dictates"
+    /// Simulator scenes pass `--experiment-row-one-numbers` for Settings › Labs ›
+    /// Numbers on row 1.
+    static let rowOneNumbersLaunchArgument = "--experiment-row-one-numbers"
     /// Simulator scenes pass `--experiment-quick-accents` for Settings › Labs ›
     /// Quick accents.
     static let quickAccentsLaunchArgument = "--experiment-quick-accents"
@@ -133,6 +152,13 @@ struct FullKeyboardSettings {
         static let joinKeyboardWhenUnfolded = "experiments.joinKeyboardWhenUnfolded"
         static let dvorakPunctuation = "experiments.dvorakPunctuation"
         static let commaPeriodKeys = "experiments.commaPeriodKeys"
+        static let noCommaKey = "experiments.noCommaKey"
+        static let barTools = "experiments.barTools"
+        static let liveWords = "experiments.liveWords"
+        static let periodPunctuation = "experiments.periodPunctuation"
+        static let emojiFavourites = "experiments.emojiFavourites"
+        static let holdSpaceDictates = "experiments.holdSpaceDictates"
+        static let rowOneNumbers = "experiments.rowOneNumbers"
         static let quickAccents = "experiments.quickAccents"
         static let emojiShortcodes = "experiments.emojiShortcodes"
         static let smartContextAutocorrect = "experiments.smartContextAutocorrect"
@@ -457,6 +483,71 @@ struct FullKeyboardSettings {
         nonmutating set { defaults?.set(newValue, forKey: Key.commaPeriodKeys) }
     }
 
+    /// Settings › Labs › No comma key (off by default): the comma goes and the period stays,
+    /// wherever Hex draws a comma of its own — the comma and period beside the space bar
+    /// (`commaPeriodKeys`) and the 123 and #+= pages' punctuation row — with its width given
+    /// back to the space bar or the row beside it. A docked iPad's Apple rows keep their own
+    /// keys as Apple draws them. Stored as `experiments.noCommaKey`.
+    var noCommaKey: Bool {
+        get { defaults?.bool(forKey: Key.noCommaKey) ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.noCommaKey) }
+    }
+
+    /// Settings › Labs › Tools in the bar (off by default): an arrow at the bar's end away from the
+    /// Hex key opens clipboard, style, translation, undo, hide keyboard and settings over the
+    /// suggestions (`StripToolsView`). Stored as `experiments.barTools`.
+    var barTools: Bool {
+        get { defaults?.bool(forKey: Key.barTools) ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.barTools) }
+    }
+
+    /// Settings › Labs › Words fix themselves as you type: the word being typed is read again
+    /// as a whole after every letter, so a slip corrects itself before space
+    /// (`FullKeyboardEngine+LiveWords`). Off by default; it reads taps with Spatial autocorrect's
+    /// model, so it does nothing without it. Stored as `experiments.liveWords`.
+    var liveWords: Bool {
+        get { defaults?.bool(forKey: Key.liveWords) ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.liveWords) }
+    }
+
+    /// Settings › Labs › Punctuation on the period key (off by default): a held period on the
+    /// letters page offers `?` and `!` beside its own and `…`, as SwiftKey's does, where
+    /// Android's period already holds both. Off, it offers `.` and `…` as before. Stored as
+    /// `experiments.periodPunctuation`.
+    var periodPunctuation: Bool {
+        get { defaults?.bool(forKey: Key.periodPunctuation) ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.periodPunctuation) }
+    }
+
+    /// Settings › Labs › Emoji favourites (off by default): a long press on an emoji in the panel
+    /// offers to pin it, pinned emoji sit in a Favourites section above Frequently used in the
+    /// order they were pinned, and the same long press takes one out again. Off, the panel is
+    /// exactly as before. Stored as `experiments.emojiFavourites`.
+    var emojiFavourites: Bool {
+        get { defaults?.bool(forKey: Key.emojiFavourites) ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.emojiFavourites) }
+    }
+
+    /// Settings › Labs › Hold space to dictate (off by default): a still hold on the space bar
+    /// starts a dictation where Apple's moves the cursor, and letting go types no space. A slide
+    /// before the hold still switches language, and a tap still types one. On an iPhone the
+    /// space bar has no language list to fall back to, so this is the other thing a hold can do.
+    /// Stored as `experiments.holdSpaceDictates`.
+    var holdSpaceDictates: Bool {
+        get { defaults?.bool(forKey: Key.holdSpaceDictates) ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.holdSpaceDictates) }
+    }
+
+    /// Settings › Labs › Numbers on row 1 (off by default): on an iPhone, 1 to 0 sit on the
+    /// top-row letters and a pull straight down types them, as a docked iPad's key flicks do
+    /// (`KeyboardFlicks.onPhone`); a long-press accent menu this touch opened closes for the
+    /// digit. Rows 2 and 3 and the 123 page keep their letters and symbols, and every other
+    /// keyboard and posture is unchanged. Stored as `experiments.rowOneNumbers`.
+    var rowOneNumbers: Bool {
+        get { defaults?.bool(forKey: Key.rowOneNumbers) ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.rowOneNumbers) }
+    }
+
     /// Settings › Labs › Quick accents: a held letter's callout opens on its language's
     /// preferred accent (Spanish "o" → "ó"), or the first variant after the key's own where the
     /// language has none, so letting go types it. Sliding still picks another, and the 123 and
@@ -515,7 +606,9 @@ struct FullKeyboardSettings {
     /// `--join-unfolded-keyboard on|off` for the joined keyboard on the Duo unfolded,
     /// `--experiment-dvorak-punctuation` for the Dvorak punctuation keys,
     /// `--experiment-comma-period-keys` for the comma and period keys,
-    /// `--experiment-quick-accents` for the quick accents, and
+    /// `--experiment-bar-tools` for the tools in the bar,
+    /// `--experiment-quick-accents` for the quick accents,
+    /// `--experiment-row-one-numbers` for the numbers on the iPhone's row 1,
     /// `--experiment-smart-context` for Smart context autocorrect, and
     /// `--delete-repeat standard|short|shorter` for how soon a held Delete repeats.
     func applyLaunchArguments(_ arguments: [String] = ProcessInfo.processInfo.arguments) {
@@ -541,6 +634,27 @@ struct FullKeyboardSettings {
         }
         if arguments.contains(Self.commaPeriodKeysLaunchArgument) {
             commaPeriodKeys = true
+        }
+        if arguments.contains(Self.noCommaKeyLaunchArgument) {
+            noCommaKey = true
+        }
+        if arguments.contains(Self.barToolsLaunchArgument) {
+            barTools = true
+        }
+        if arguments.contains(Self.liveWordsLaunchArgument) {
+            liveWords = true
+        }
+        if arguments.contains(Self.periodPunctuationLaunchArgument) {
+            periodPunctuation = true
+        }
+        if arguments.contains(Self.emojiFavouritesLaunchArgument) {
+            emojiFavourites = true
+        }
+        if arguments.contains(Self.holdSpaceDictatesLaunchArgument) {
+            holdSpaceDictates = true
+        }
+        if arguments.contains(Self.rowOneNumbersLaunchArgument) {
+            rowOneNumbers = true
         }
         if arguments.contains(Self.quickAccentsLaunchArgument) {
             quickAccents = true
