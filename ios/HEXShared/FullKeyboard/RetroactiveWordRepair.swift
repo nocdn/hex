@@ -383,6 +383,8 @@ extension FullKeyboardEngine {
         let lower = word.lowercased()
         if finished.typed.contains("'") || finished.typed.contains("\u{2019}") { return true }
         if retroactiveRepair.isSuppressed(wrong: lower) { return true }
+        // Put back once with a held Undo pill: left as typed here, though not learned.
+        if autocorrect.isKeptOnce(beforeInput: String(finished.before.dropLast())) { return true }
         if autocorrect.suppressedInSession.contains(lower)
             || autocorrect.learning.rejected.contains(lower)
             || autocorrect.learnedWords.contains(lower)
@@ -694,8 +696,9 @@ extension FullKeyboardEngine {
         }
     }
 
-    /// 1-tap Backspace or strip-pill undo of the just-applied retroactive `t-1` repair.
-    func undoRetroactiveRepairIfNeeded(fromStrip: Bool = false) -> Bool {
+    /// 1-tap Backspace or strip-pill undo of the just-applied retroactive `t-1` repair. `once`
+    /// (the pill held): nothing is learned or suppressed, so the same repair comes back next time.
+    func undoRetroactiveRepairIfNeeded(fromStrip: Bool = false, once: Bool = false) -> Bool {
         guard let unit = activeRetroactiveUndo else { return false }
         retroactiveRepair.liveUndo = nil
         if unit.holdsSpace { suggestionSpaceBefore = nil }
@@ -706,15 +709,17 @@ extension FullKeyboardEngine {
         typingLog?.edit("autocorrect_undo", [
             TypingLogField("deleted", .string(unit.correctedPlain)),
             TypingLogField("inserted", .string(unit.restoredPlain)),
-            TypingLogField("src", .string(fromStrip ? "strip" : "backspace_retroactive")),
+            TypingLogField("src", .string(once ? "strip_hold" : fromStrip ? "strip" : "backspace_retroactive")),
         ])
         replaceRetroactiveSpan(
             from: unit.renderedCorrectedFull, to: unit.renderedRestoredFull,
             plainInserted: unit.restoredPlain + unit.ending, prefixPlain: unit.prefixPlain,
             prefixCap: min(unit.right.count, unit.wrong.count)
         )
-        retroactiveRepair.suppress(wrong: unit.wrong, right: unit.right)
-        learning?.record(.undone, typed: unit.right, final: unit.wrong, language: unit.language?.rawValue)
+        if !once {
+            retroactiveRepair.suppress(wrong: unit.wrong, right: unit.right)
+            learning?.record(.undone, typed: unit.right, final: unit.wrong, language: unit.language?.rawValue)
+        }
         if var swiped = swipedWord, unit.ending.isEmpty {
             swiped.before = unit.restoredExpectedBefore
             swiped.after = target.documentContextAfterInput

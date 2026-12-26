@@ -105,6 +105,9 @@ final class AutocorrectEngine {
     /// start; if they immediately retype the exact original words, Space respects them.
     private(set) var dismantledCorrection: AppliedCorrection?
     private var dismantledTypedAny = false
+    /// The autocorrection the Undo pill put back once, held (`keepOnce`): what you typed stays
+    /// where it stands, and nothing is learned, so the same typo is corrected next time.
+    private(set) var keptOnce: AppliedCorrection?
     /// A correction made in this field, and whether Backspace has since erased into it, leaving
     /// part of what autocorrect wrote ("got" → "go" or "g").
     struct RecentCorrection: Equatable {
@@ -311,7 +314,22 @@ final class AutocorrectEngine {
     func forgetCorrection() {
         lastCorrection = nil
         recentCorrections.removeAll()
+        keptOnce = nil
         clearDismantledCorrection()
+    }
+
+    /// Leaves `correction.original` as typed where the Undo pill put it back, for this one time:
+    /// space after it doesn't correct it again, nor does the next word revise it, while the
+    /// words before it read the same. Nothing is kept or learned.
+    func keepOnce(_ correction: AppliedCorrection) {
+        keptOnce = correction
+    }
+
+    /// Whether the text before the cursor ends with what `keepOnce` put back, where it put it.
+    func isKeptOnce(beforeInput: String?) -> Bool {
+        guard let kept = keptOnce, let before = beforeInput,
+              let typed = kept.suffixAfterPrefix(in: before) else { return false }
+        return typed.caseInsensitiveCompare(kept.original) == .orderedSame
     }
 
     func clearDismantledCorrection() {
@@ -749,6 +767,7 @@ final class AutocorrectEngine {
             && !Self.shorthandAllowlist.contains(lower)
             && !isDismantledRetype(beforeInput: beforeInput)
             && editedBack(beforeInput: beforeInput) == nil
+            && !isKeptOnce(beforeInput: beforeInput)
 
         partner?.beforeInput = beforeInput
         // Autocorrect off: your text replacements only.
@@ -928,7 +947,8 @@ final class AutocorrectEngine {
         let lower = token.lowercased()
         guard !suppressedInSession.contains(lower),
               !learning.rejected.contains(lower),
-              !learnedWords.contains(lower) else { return nil }
+              !learnedWords.contains(lower),
+              !isKeptOnce(beforeInput: beforeInput) else { return nil }
         guard isEnabled, hasWords, !Self.shorthandAllowlist.contains(lower) else { return nil }
         guard let fix = cautiousReplacement(for: token) else { return nil }
         return (token, fix)

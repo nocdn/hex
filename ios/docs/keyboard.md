@@ -1509,6 +1509,13 @@ the word's baseline. Tapping it puts back what you typed and keeps the space or 
 letter takes the offer away. A held space (`spacePending`) stays held. An emoji you picked
 is no autocorrection: it offers its word back only after delete.
 
+Holding the pill for 0.3 s (`KeyboardStripSlot.revertHoldDelay`; other words still take a
+0.5 s hold, for Add to vocabulary) gives a light tap and puts back what you typed just this
+once (`revertCorrection(once:)`). Nothing is kept or learned: no keep in the learned words, no
+session suppression and no entry in the typing journal. `AutocorrectEngine.keepOnce` leaves
+only that word, in that spot, as typed, so space after it and the next word's revision pass it
+by, and the same typo is corrected the next time.
+
 Delete also works as on Apple's keyboard (black box, iOS 27.2): it takes only the space or
 mark after the corrected words, and the pill then offers what you typed (Apple's text view
 shows it in a bubble under the word, which a keyboard can't draw); tapping it puts that

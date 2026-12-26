@@ -60,7 +60,8 @@ final class KeyboardStripView: UIView {
         }
     }
     var onSelectSuggestion: ((KeyboardSuggestion) -> Void)?
-    /// A slot was held (half a second): the word you typed offers Add to vocabulary.
+    /// A slot was held (`KeyboardStripSlot.wordHoldDelay`): the word you typed offers Add to
+    /// vocabulary. The Undo pill held (`revertHoldDelay`) puts back what you typed just this once.
     var onHoldSuggestion: ((KeyboardSuggestion) -> Void)?
     var onUndoDictation: (() -> Void)?
     var onPaste: (() -> Void)?
@@ -231,7 +232,7 @@ final class KeyboardStripView: UIView {
         for (index, button) in slotButtons.enumerated() {
             button.tag = index
             button.addTarget(self, action: #selector(handleSlotTap(_:)), for: .touchUpInside)
-            button.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(handleSlotHold(_:))))
+            button.holdRecognizer.addTarget(self, action: #selector(handleSlotHold(_:)))
             addSubview(button)
         }
         searchKey.isHidden = true
@@ -381,7 +382,7 @@ final class KeyboardStripView: UIView {
             button.pillInset = pillInset
             button.applyPalette(palette)
             button.addTarget(self, action: #selector(handleSlotTap(_:)), for: .touchUpInside)
-            button.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(handleSlotHold(_:))))
+            button.holdRecognizer.addTarget(self, action: #selector(handleSlotHold(_:)))
             insertSubview(button, belowSubview: searchKey)
             slotButtons.append(button)
         }

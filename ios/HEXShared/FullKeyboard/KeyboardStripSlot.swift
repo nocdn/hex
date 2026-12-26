@@ -33,6 +33,13 @@ final class KeyboardStripSlot: UIControl {
     /// The least room above "Undo" and below the word, where Apple's 38 pt bubble isn't drawn.
     private static let undoPillPadding: CGFloat = 5
 
+    /// How long a slot is held before it acts (`KeyboardStripView.onHoldSuggestion`): the Undo
+    /// pill sooner, as it puts back what you typed just this once; a word as long as a long press.
+    static let revertHoldDelay: TimeInterval = 0.3
+    static let wordHoldDelay: TimeInterval = 0.5
+    /// The slot's hold, whose delay follows what the slot shows.
+    let holdRecognizer = UILongPressGestureRecognizer()
+
     private(set) var suggestion: KeyboardSuggestion?
     private var palette = FullKeyboardPalette(isDark: false)
     private let pillView = UIView()
@@ -49,6 +56,9 @@ final class KeyboardStripSlot: UIControl {
         isAccessibilityElement = false
         isUserInteractionEnabled = false
         accessibilityTraits = .button
+
+        holdRecognizer.minimumPressDuration = Self.wordHoldDelay
+        addGestureRecognizer(holdRecognizer)
 
         pillView.isUserInteractionEnabled = false
         pillView.alpha = 0
@@ -90,6 +100,7 @@ final class KeyboardStripSlot: UIControl {
             ? String(localized: "Undo autocorrection: \(suggestion?.displayText ?? "")")
             : suggestion?.displayText
         accessibilityHint = isRevert ? String(localized: "Puts back what you typed") : nil
+        holdRecognizer.minimumPressDuration = isRevert ? Self.revertHoldDelay : Self.wordHoldDelay
         if isRevert, undoLabel == nil { makeUndoLabel() }
 
         animatesChrome = animated && window != nil

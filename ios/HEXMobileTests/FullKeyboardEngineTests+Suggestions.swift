@@ -530,6 +530,8 @@ extension FullKeyboardEngineTests {
         let center = slots[1]
         XCTAssertEqual(center.accessibilityLabel, "Undo autocorrection: msnk")
         XCTAssertTrue(center.isUserInteractionEnabled)
+        XCTAssertEqual(center.holdRecognizer.minimumPressDuration, 0.3, "held, it puts back the word just this once")
+        XCTAssertEqual(slots[0].holdRecognizer.minimumPressDuration, KeyboardStripSlot.wordHoldDelay)
         let undo = try XCTUnwrap(center.subviews.compactMap { $0 as? UILabel }.first { $0.attributedText?.string.hasPrefix("Undo") == true })
         let word = try XCTUnwrap(center.subviews.compactMap { $0 as? SuggestionMorphLabel }.first)
         XCTAssertLessThan(undo.frame.midY, word.frame.midY, "Undo sits over the word")

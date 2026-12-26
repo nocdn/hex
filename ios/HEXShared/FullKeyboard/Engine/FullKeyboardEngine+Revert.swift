@@ -54,8 +54,12 @@ extension FullKeyboardEngine {
     /// "msnk "), so the next word follows as before; after delete it comes back without it, as
     /// Apple's bubble puts it back, and space then keeps it. A held space stays held.
     /// For a live retroactive `t-1` repair, restores `w_{t-1}` while keeping `w_t` intact.
-    func revertCorrection() {
-        if undoRetroactiveRepairIfNeeded(fromStrip: true) {
+    ///
+    /// `once` (the pill held, `KeyboardStripSlot.revertHoldDelay`): the same, for this word only.
+    /// Nothing is learned or kept: autocorrect leaves this word where it stands
+    /// (`AutocorrectEngine.keepOnce`) and corrects the same typo next time.
+    func revertCorrection(once: Bool = false) {
+        if undoRetroactiveRepairIfNeeded(fromStrip: true, once: once) {
             return
         }
         let before = typingContext
@@ -66,10 +70,11 @@ extension FullKeyboardEngine {
         let (correction, ending) = offer
         retroactiveRepair.clearTransient()
         autocorrect.forgetCorrection()
+        if once { autocorrect.keepOnce(correction) }
         typingLog?.edit("autocorrect_undo", [
             TypingLogField("deleted", .string(correction.corrected + ending)),
             TypingLogField("inserted", .string(correction.original + ending)),
-            TypingLogField("src", .string("strip")),
+            TypingLogField("src", .string(once ? "strip_hold" : "strip")),
         ])
         let replaced = correction.corrected.count + ending.count
         let prefix = before.map { String($0.dropLast(replaced)) }
@@ -84,7 +89,7 @@ extension FullKeyboardEngine {
             }
             target.insertText(rendered)
         }
-        for change in correction.changes {
+        for change in correction.changes where !once {
             if change.isRetroactiveRevision {
                 retroactiveRepair.suppress(wrong: change.from, right: change.to)
             } else {

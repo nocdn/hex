@@ -217,7 +217,16 @@ final class FullKeyboardView: UIView {
             }
             self.engine.acceptSuggestion(suggestion)
         }
-        stripView.onHoldSuggestion = { [weak self] suggestion in self?.offerVocabulary(suggestion) }
+        stripView.onHoldSuggestion = { [weak self] suggestion in
+            guard let self else { return }
+            guard suggestion.kind == .revert else { return self.offerVocabulary(suggestion) }
+            // Held Undo: a light tap, then what you typed comes back without being learned.
+            if self.allowsHaptics() {
+                self.haptics.impactOccurred()
+                self.haptics.prepare()
+            }
+            self.engine.revertCorrection(once: true)
+        }
         stripView.onUndoDictation = { [weak self] in self?.undoDictation() }
         stripView.onPaste = { [weak self] in self?.pasteFromClipboard() }
         stripView.onHoldPaste = { [weak self] in self?.openClipboardPanelFromHold() }

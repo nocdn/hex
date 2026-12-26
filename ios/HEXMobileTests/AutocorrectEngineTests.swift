@@ -480,6 +480,44 @@ final class AutocorrectEngineTests: XCTestCase {
         XCTAssertEqual(target.text, "adn, ", "the mark and space stay")
     }
 
+    /// The Undo pill held (`KeyboardStripSlot.revertHoldDelay`) puts back what you typed just
+    /// this once: space after it leaves it, the next word doesn't revise it, and nothing is
+    /// kept or learned, so the same typo is corrected the next time.
+    func testHoldingTheUndoPillPutsBackWhatYouTypedJustThisOnce() {
+        func fresh() {
+            target = FixtureTextTarget()
+            target.autocapitalizationType = UITextAutocapitalizationType.none
+            engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: AutocorrectEngine(checker: SystemTextChecker(), learnedWords: LearnedWordsStore(defaults: defaults)))
+            engine.width = 393
+            engine.clock = { [unowned self] in self.now }
+            engine.configureForField()
+        }
+        fresh()
+        typeWord("teh ")
+        XCTAssertEqual(target.text, "the ")
+        tap(.delete)
+        XCTAssertEqual(engine.suggestions.first?.kind, .revert)
+        engine.revertCorrection(once: true)
+        XCTAssertEqual(target.text, "teh")
+        XCTAssertFalse(engine.suggestions.contains { $0.willAutoReplace }, "space won't correct it again")
+        tap(.space)
+        XCTAssertEqual(target.text, "teh ", "space leaves it as typed")
+        typeWord("cat ")
+        XCTAssertEqual(target.text, "teh cat ", "the next word doesn't revise it")
+        XCTAssertFalse(LearnedWordsStore(defaults: defaults).contains("teh"), "nothing is kept")
+        XCTAssertFalse(engine.autocorrect.suppressedInSession.contains("teh"))
+        typeWord("teh ")
+        XCTAssertEqual(target.text, "teh cat the ", "the same typo is corrected next time")
+
+        // Right after the fix's space, the space stays, as with a tap.
+        fresh()
+        typeWord("taht ")
+        engine.revertCorrection(once: true)
+        XCTAssertEqual(target.text, "taht ")
+        typeWord("is taht ")
+        XCTAssertEqual(target.text, "taht is that ")
+    }
+
     func testDeleteWhatHexLearnedForgetsLearnedWords() {
         let store = LearnedWordsStore(defaults: defaults)
         store.learn("teh")
