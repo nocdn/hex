@@ -62,6 +62,139 @@ extension FullKeyboardEngineTests {
         }
     }
 
+    /// Settings › Labs › Delete slider: the press's own letter comes back too, so all the way back
+    /// is the text as it was, and the row's keys give way to the ruler until the finger lifts.
+    func testTheDeleteSliderGivesBackEverythingAllTheWayBack() {
+        let (field, keys) = swipeEngine("one two, three. four")
+        let plane = KeyboardKeyPlaneView(engine: keys)
+        plane.deleteSliderEnabled = true
+        var crossedOut: [[String]?] = []
+        plane.onDeleteSlide = { crossedOut.append($0) }
+        let step = keys.layout.letterWidth
+
+        plane.began(id: 1, sample: deleteSample(keys))
+        XCTAssertEqual(field.text, "one two, three. fou")
+        plane.moved(id: 1, sample: deleteSample(keys, dx: -step * 0.2))
+        XCTAssertNil(plane.deleteSlider, "a finger's jitter is still a held delete")
+        plane.moved(id: 1, sample: deleteSample(keys, dx: -step * 0.5))
+        XCTAssertNotNil(plane.deleteSlider)
+        XCTAssertEqual(field.text, "one two, three. four")
+        XCTAssertEqual(plane.deleteSliderKeys.count, 9, "shift, z to m and delete")
+
+        plane.moved(id: 1, sample: deleteSample(keys, dx: -step * 2.2))
+        XCTAssertEqual(field.text, "one two, ")
+        XCTAssertEqual(crossedOut.last, ["four", "three. "])
+        let q = keys.layout.key(.character("q"))!.frame
+        let other = TypingLogTouchSample(point: CGPoint(x: q.midX, y: q.midY), timestamp: 0)
+        plane.began(id: 2, sample: other)
+        plane.moved(id: 2, sample: other)
+        plane.ended(id: 2, sample: other)
+        XCTAssertEqual(field.text, "one two, ", "another finger mid-slide types nothing")
+        plane.moved(id: 1, sample: deleteSample(keys, dx: 0))
+        XCTAssertEqual(field.text, "one two, three. four")
+
+        plane.moved(id: 1, sample: deleteSample(keys, dx: -step * 1.2))
+        plane.ended(id: 1, sample: deleteSample(keys, dx: -step * 1.2))
+        XCTAssertEqual(field.text, "one two, three. ")
+        XCTAssertNil(plane.deleteSlider)
+        XCTAssertTrue(plane.deleteSliderKeys.isEmpty)
+        XCTAssertEqual(crossedOut.last, .some(nil))
+    }
+
+    /// The slider covers the keys running on from delete: its half of the Duo's split keyboard, and
+    /// on a docked iPad the first row, which delete ends.
+    func testTheDeleteSliderCoversDeletesOwnRow() throws {
+        let split = KeyboardLayout(width: 801, posture: .unfoldedWide, windowInset: 75)
+        let half = try XCTUnwrap(split.deleteSliderKeys)
+        XCTAssertEqual(half.first?.kind, .delete)
+        XCTAssertTrue(half.allSatisfy { $0.frame.minX > split.width / 2 }, "not the other half's keys")
+        XCTAssertGreaterThan(half.count, 3)
+        let phone = try XCTUnwrap(KeyboardLayout(width: 402).deleteSliderKeys)
+        XCTAssertEqual(phone.last?.kind, .shift)
+    }
+
+    /// Delete slider with Settings › Keyboard › Delete repeat: whatever a held delete repeated away
+    /// before the slide began comes back, and the slide stops the repeat, at every delay.
+    func testTheDeleteSliderGivesBackWhatTheChosenRepeatDeleted() throws {
+        let settings = FullKeyboardSettings()
+        let chosen = settings.deleteRepeatDelay
+        defer { settings.deleteRepeatDelay = chosen }
+        let whole = "one two three four five six seven"
+        for delay in [DeleteRepeatDelay.standard, .short, .shorter] {
+            settings.deleteRepeatDelay = delay
+            let (field, keys) = swipeEngine(whole)
+            let plane = KeyboardKeyPlaneView(engine: keys)
+            plane.deleteSliderEnabled = true
+            let step = keys.layout.letterWidth
+            plane.began(id: 1, sample: deleteSample(keys))
+            RunLoop.main.run(until: Date().addingTimeInterval(delay.seconds + 0.15))
+            XCTAssertLessThan(field.text.count, whole.count - 1, "it repeated: \(delay)")
+            plane.moved(id: 1, sample: deleteSample(keys, dx: -step * 0.5))
+            XCTAssertEqual(field.text, whole, "all of it comes back: \(delay)")
+            RunLoop.main.run(until: Date().addingTimeInterval(delay.seconds + 0.15))
+            XCTAssertEqual(field.text, whole, "the slide stopped the repeat: \(delay)")
+            plane.moved(id: 1, sample: deleteSample(keys, dx: -step * 1.2))
+            plane.ended(id: 1, sample: deleteSample(keys, dx: -step * 1.2))
+            XCTAssertEqual(field.text, "one two three four five six ", "\(delay)")
+        }
+    }
+
+    /// Delete slider over an autocorrection, out and all the way back: the fix stands with its Undo
+    /// pill, and holding the pill still puts back what you typed just this once.
+    func testTheDeleteSliderLeavesAnAutocorrectionAndItsUndoAlone() {
+        type("teh ")
+        XCTAssertEqual(target.text, "the ")
+        let plane = KeyboardKeyPlaneView(engine: engine)
+        plane.deleteSliderEnabled = true
+        let step = engine.layout.letterWidth
+        plane.began(id: 1, sample: deleteSample(engine))
+        plane.moved(id: 1, sample: deleteSample(engine, dx: -step * 1.2))
+        XCTAssertEqual(target.text, "")
+        plane.moved(id: 1, sample: deleteSample(engine))
+        plane.ended(id: 1, sample: deleteSample(engine))
+        XCTAssertEqual(target.text, "the ")
+        XCTAssertEqual(engine.suggestions.first?.kind, .revert)
+        engine.revertCorrection(once: true)
+        XCTAssertEqual(target.text, "teh ")
+        XCTAssertFalse(engine.autocorrect.suppressedInSession.contains("teh"))
+    }
+
+    /// The crossed-out words run across the whole bar: the search key at its far end steps aside
+    /// for them and comes back, and the suggestions' slots never move.
+    func testTheSearchKeyStepsAsideForTheCrossedOutWords() throws {
+        let strip = KeyboardStripView(frame: CGRect(x: 0, y: 0, width: 333, height: 44))
+        strip.searchFrame = CGRect(x: 0, y: 0, width: 52, height: 44)
+        strip.update(
+            suggestions: [suggestion("and", .nextWord), suggestion("to", .nextWord), suggestion("the", .nextWord)],
+            showsUndo: false, statusText: nil
+        )
+        strip.layoutIfNeeded()
+        let search = try XCTUnwrap(strip.subviews.first { $0 is StripSearchKey })
+        let slots = strip.words.subviews.compactMap { $0 as? KeyboardStripSlot }
+        let frames = slots.map(\.frame)
+        XCTAssertFalse(search.isHidden)
+
+        strip.showDeletedWords(["four", "three. "])
+        strip.layoutIfNeeded()
+        XCTAssertTrue(search.isHidden)
+        XCTAssertFalse(strip.deletedWords.isHidden)
+        // The words left in the field bring new suggestions mid-slide: the key stays away.
+        strip.update(
+            suggestions: [suggestion("one", .nextWord), suggestion("two", .nextWord), suggestion("six", .nextWord)],
+            showsUndo: false, statusText: nil
+        )
+        strip.layoutIfNeeded()
+        XCTAssertTrue(search.isHidden)
+        XCTAssertEqual(slots.map(\.frame), frames)
+
+        strip.showDeletedWords(nil)
+        strip.layoutIfNeeded()
+        XCTAssertFalse(search.isHidden)
+        XCTAssertTrue(strip.deletedWords.isHidden)
+        XCTAssertFalse(strip.words.isHidden)
+        XCTAssertEqual(slots.map(\.frame), frames)
+    }
+
     func testDeleteSwipeStopsAtTheStartAndRestoresOnlyItsWords() {
         let (field, keys) = swipeEngine("hi there")
         let plane = KeyboardKeyPlaneView(engine: keys)

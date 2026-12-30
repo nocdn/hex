@@ -85,7 +85,7 @@ final class KeyboardStripView: UIView {
     var searchFrame: CGRect? {
         didSet {
             guard searchFrame != oldValue else { return }
-            show(searchKey, showsSearch)
+            syncSearchKey()
             setNeedsLayout()
         }
     }
@@ -97,6 +97,12 @@ final class KeyboardStripView: UIView {
     let words: UIView = StripWordsView()
     /// Settings › Labs › Tools in the bar: the arrow and its tools; nil while it's off.
     private(set) var tools: StripToolsView?
+    /// What a slide on delete has taken, crossed out (`showDeletedWords`).
+    let deletedWords = DeletedWordsView()
+    var showsDeletedWords = false
+    /// Counts the swaps between the two, so only the last one tidies up.
+    var deletedWordsSwaps = 0
+    var hidesTools: Bool { showsFullAccessHint || notice != nil }
     private let statusLabel = UILabel()
     private let undoChip = UIButton(type: .custom)
     private var slotButtons: [KeyboardStripSlot] = [KeyboardStripSlot(), KeyboardStripSlot(), KeyboardStripSlot()]
@@ -246,6 +252,8 @@ final class KeyboardStripView: UIView {
         searchKey.alpha = 0
         searchKey.addTarget(self, action: #selector(handleSearch), for: .touchUpInside)
         addSubview(searchKey)
+        deletedWords.isHidden = true
+        addSubview(deletedWords)
         applyPalette()
     }
 
@@ -312,7 +320,7 @@ final class KeyboardStripView: UIView {
         if let tools {
             // A hint or notice takes the whole bar.
             if showsHint { setToolsOpen(false) }
-            show(tools, !showsHint)
+            show(tools, !showsHint && !showsDeletedWords)
         }
         show(undoChip, showsUndo && !showsHint)
         let showsClipboard = showsClipboard
@@ -330,7 +338,7 @@ final class KeyboardStripView: UIView {
             ? String(localized: "Hold for clipboard history")
             : nil
         show(nextKeyboardChip, showsNextKeyboardChip)
-        show(searchKey, showsSearch)
+        syncSearchKey()
         var next = nextKeyboardChip.configuration
         let logins = if case .passwords? = clipboard { true } else { false }
         let nextTitle = logins ? String(localized: "Passwords") : String(localized: "Code from Messages")
@@ -429,7 +437,7 @@ final class KeyboardStripView: UIView {
     /// Shows or hides a chip in place, on the same frame the words roll out or in: it grows
     /// from 0.96 as it fades in on the settle spring and goes back to 0.96 a fifth quicker. At
     /// first paint it just shows; with Reduce Motion it only fades.
-    private func show(_ view: UIView, _ shown: Bool) {
+    func show(_ view: UIView, _ shown: Bool) {
         let target: CGFloat = shown ? 1 : 0
         guard view.isHidden == shown || view.alpha != target else { return }
         guard animates else {
@@ -497,6 +505,13 @@ final class KeyboardStripView: UIView {
         tools == nil && searchFrame != nil && !showsFullAccessHint && notice == nil && !showsNextKeyboardChip
     }
 
+    /// Crossed-out words run across the whole bar (`showDeletedWords`), so the key steps aside for
+    /// them as the tools do. `showsSearch` stays as it is: the words' slots keep its cell, so the
+    /// suggestions come back where they were.
+    func syncSearchKey() {
+        show(searchKey, showsSearch && !showsDeletedWords)
+    }
+
     @objc private func handleSearch() {
         onSearch?()
     }
@@ -518,13 +533,13 @@ final class KeyboardStripView: UIView {
             view.mirrored = hexOnLeading
             addSubview(view)
             tools = view
-            view.isHidden = showsFullAccessHint || notice != nil
+            view.isHidden = hidesTools
         } else {
             tools?.setOpen(false, animated: false)
             tools?.removeFromSuperview()
             tools = nil
         }
-        show(searchKey, showsSearch)
+        syncSearchKey()
         show(clipboardHistoryButton, showsClipboardHistoryChip)
         setNeedsLayout()
     }
@@ -643,6 +658,7 @@ final class KeyboardStripView: UIView {
             let leads = searchFrame.midX < bounds.midX
             searchKey.glyphCenter = CGPoint(x: leads ? inset : searchFrame.width - inset, y: midY - searchFrame.minY)
         }
+        place(deletedWords, CGRect(x: 16, y: max(0, midY - 12), width: max(0, bounds.width - 32), height: 24))
         let range = wordsRange
         place(statusLabel, CGRect(x: range.lowerBound + 16, y: max(0, midY - 12), width: max(0, range.upperBound - range.lowerBound - 32), height: 24))
         let chipH = min(34, max(18, min(bounds.height - 2 * pillInset, chipHeight ?? .infinity)))
